@@ -1,10 +1,14 @@
 package notify
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +96,90 @@ func TestTwilioSendPasswordReset(t *testing.T) {
 	}
 	if gotTo != "+15551111111" || !strings.Contains(gotBody, "abc123") {
 		t.Fatalf("to = %q, body = %q", gotTo, gotBody)
+	}
+}
+
+func TestSMTPDialTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		time.Sleep(time.Second)
+	}()
+	host, portText, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatalf("address: %v", err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatalf("port: %v", err)
+	}
+	sender := NewSMTP(SMTPConfig{
+		Host: host, Port: port, From: "noreply@example.com", Timeout: 150 * time.Millisecond,
+	})
+	start := time.Now()
+	if err := sender.SendPasswordReset(context.Background(), testMessage()); err == nil {
+		t.Fatal("expected a timeout error from a silent SMTP server")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("SMTP send blocked for %v", elapsed)
+	}
+}
+
+func TestSMTPRefusesAuthWithoutSTARTTLS(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		_, _ = conn.Write([]byte("220 fake ESMTP\r\n"))
+		_, _ = reader.ReadString('\n')
+		_, _ = conn.Write([]byte("250-fake\r\n250 AUTH PLAIN\r\n"))
+		_, _ = io.Copy(io.Discard, reader)
+	}()
+	host, portText, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatalf("address: %v", err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatalf("port: %v", err)
+	}
+	sender := NewSMTP(SMTPConfig{
+		Host: host, Port: port, Username: "user", Password: "secret",
+		From: "noreply@example.com", Timeout: time.Second,
+	})
+	err = sender.SendPasswordReset(context.Background(), testMessage())
+	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+		t.Fatalf("error = %v, want a refusal to send credentials without STARTTLS", err)
+	}
+}
+
+func TestTelegramErrorRedactsToken(t *testing.T) {
+	sender := NewTelegram(TelegramConfig{
+		BotToken: "super-secret-token", ChatID: "42",
+		APIBase: "http://127.0.0.1:1", Client: &http.Client{Timeout: time.Second},
+	})
+	err := sender.SendPasswordReset(context.Background(), testMessage())
+	if err == nil {
+		t.Fatal("expected a connection error")
+	}
+	if strings.Contains(err.Error(), "super-secret-token") {
+		t.Fatalf("error leaks the bot token: %v", err)
 	}
 }
 

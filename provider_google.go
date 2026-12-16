@@ -118,7 +118,7 @@ func (p *GoogleProvider) Exchange(ctx context.Context, code, redirectURI string)
 	if normalizedEmail(info.Email) == "" {
 		return ExternalUser{}, errors.New("google provider: verified email is required")
 	}
-	if info.VerifiedEmail != nil && !*info.VerifiedEmail {
+	if info.VerifiedEmail == nil || !*info.VerifiedEmail {
 		return ExternalUser{}, errors.New("google provider: verified email is required")
 	}
 	username := strings.Split(info.Email, "@")[0]

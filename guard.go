@@ -1,0 +1,106 @@
+package authapi
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+// sameOriginGuard blocks form posts from another origin.
+func (m *Module) sameOriginGuard() gin.HandlerFunc {
+	expectedScheme := "http"
+	expectedHost := ""
+	if m.PublicBaseURL != "" {
+		if parsed, err := url.Parse(m.PublicBaseURL); err == nil {
+			expectedScheme = parsed.Scheme
+			expectedHost = parsed.Host
+		}
+	}
+	return func(c *gin.Context) {
+		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
+			c.Next()
+			return
+		}
+		source := c.GetHeader("Origin")
+		if source == "" {
+			source = c.GetHeader("Referer")
+		}
+		if source == "" {
+			c.Next()
+			return
+		}
+		parsed, err := url.Parse(source)
+		if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			message(c, http.StatusForbidden, "Cross-site request blocked.")
+			c.Abort()
+			return
+		}
+		if expectedHost == "" {
+			expectedHost = c.Request.Host
+			if c.Request.TLS != nil {
+				expectedScheme = "https"
+			}
+		}
+		if !strings.EqualFold(parsed.Scheme, expectedScheme) || !strings.EqualFold(parsed.Host, expectedHost) {
+			message(c, http.StatusForbidden, "Cross-site request blocked.")
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+type keyLimiter struct {
+	mu   sync.Mutex
+	hits map[string][]time.Time
+}
+
+func newKeyLimiter() *keyLimiter {
+	return &keyLimiter{hits: make(map[string][]time.Time)}
+}
+
+// allow records an attempt and reports whether the key is under its limit.
+func (l *keyLimiter) allow(key string, limit int, window time.Duration) bool {
+	if l == nil || limit < 0 {
+		return true
+	}
+	if limit == 0 {
+		limit = 10
+	}
+	now := time.Now()
+	cutoff := now.Add(-window)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	recent := l.hits[key][:0]
+	for _, hit := range l.hits[key] {
+		if hit.After(cutoff) {
+			recent = append(recent, hit)
+		}
+	}
+	if len(recent) >= limit {
+		l.hits[key] = recent
+		return false
+	}
+	l.hits[key] = append(recent, now)
+	if len(l.hits) > 10000 {
+		for candidate, hits := range l.hits {
+			if len(hits) == 0 || hits[len(hits)-1].Before(cutoff) {
+				delete(l.hits, candidate)
+			}
+		}
+	}
+	return true
+}
+
+func (l *keyLimiter) reset(key string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	delete(l.hits, key)
+	l.mu.Unlock()
+}

@@ -102,11 +102,13 @@ func newTestModule(t *testing.T, store Store) (*Module, *gin.Engine) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	module := New(Config{
-		Router:     router,
-		Database:   store,
-		UI:         stubFrontend{},
-		Prefix:     "/auth",
-		SessionKey: []byte("01234567890123456789012345678901"),
+		Router:           router,
+		Database:         store,
+		UI:               stubFrontend{},
+		Prefix:           "/auth",
+		SessionKey:       []byte("01234567890123456789012345678901"),
+		PublicBaseURL:    "http://127.0.0.1:7273",
+		DevResetFallback: true,
 	})
 	if err := module.Init(); err != nil {
 		t.Fatalf("init module: %v", err)
@@ -130,6 +132,7 @@ func TestForgotAndResetPassword(t *testing.T) {
 
 	forgot := httptest.NewRequest(http.MethodPost, "/auth/api/forget", strings.NewReader(url.Values{"email": {"reset@example.com"}}.Encode()))
 	forgot.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	forgot.RemoteAddr = "127.0.0.1:4321"
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, forgot)
 	if recorder.Code != http.StatusOK {

@@ -1,0 +1,27 @@
+package main
+
+import (
+	"github.com/gin-gonic/gin"
+
+	authapi "github.com/SORNISITH/auth-api"
+	"github.com/SORNISITH/auth-api/database/sqlstore"
+)
+
+func configureAuth(router gin.IRouter, sessionKey []byte) (*authapi.Module, error) {
+	database := sqlstore.New(sqlstore.Config{
+		Dialect: sqlstore.SQLite,
+		DSN:     "auth.db",
+	})
+	module := authapi.New(authapi.Config{
+		Router:        router,
+		Database:      database,
+		Prefix:        "/auth",
+		SessionKey:    sessionKey,
+		SessionMode:   authapi.SessionJWT,
+		PublicBaseURL: "http://127.0.0.1:7273",
+	})
+	if err := module.Init(); err != nil {
+		return nil, err
+	}
+	return module, nil
+}

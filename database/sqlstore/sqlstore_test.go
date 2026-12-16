@@ -47,6 +47,68 @@ func TestInitAutoMigrateAndReset(t *testing.T) {
 	}
 }
 
+func TestSessionsRoundTripAndRevoke(t *testing.T) {
+	ctx := context.Background()
+	store := New(Config{Dialect: SQLite, DSN: filepath.Join(t.TempDir(), "sessions.db")})
+	if err := store.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	user, err := store.CreateUser(ctx, "session@example.com", "session", []byte("hash"))
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	session := authapi.Session{ID: "session-id", UserID: user.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := store.CreateSession(ctx, session); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	found, err := store.FindSession(ctx, session.ID)
+	if err != nil || found.UserID != user.ID {
+		t.Fatalf("FindSession = %+v, err = %v", found, err)
+	}
+	if err := store.DeleteUserSessions(ctx, user.ID); err != nil {
+		t.Fatalf("DeleteUserSessions: %v", err)
+	}
+	if _, err := store.FindSession(ctx, session.ID); !errors.Is(err, authapi.ErrSessionNotFound) {
+		t.Fatalf("FindSession after revoke error = %v, want ErrSessionNotFound", err)
+	}
+}
+
+func TestConsumePasswordResetIsSingleUseConcurrently(t *testing.T) {
+	ctx := context.Background()
+	store := New(Config{Dialect: SQLite, DSN: filepath.Join(t.TempDir(), "race.db")})
+	if err := store.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	user, err := store.CreateUser(ctx, "race@example.com", "race", []byte("hash"))
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := store.CreatePasswordReset(ctx, user.ID, "race-token", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreatePasswordReset: %v", err)
+	}
+
+	results := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			_, err := store.ConsumePasswordReset(ctx, "race-token")
+			results <- err
+		}()
+	}
+	successes := 0
+	for i := 0; i < 2; i++ {
+		if err := <-results; err == nil {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("concurrent consume successes = %d, want 1", successes)
+	}
+}
+
 func TestSkipAutoMigrate(t *testing.T) {
 	ctx := context.Background()
 	store := New(Config{

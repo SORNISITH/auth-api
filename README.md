@@ -19,7 +19,12 @@ config := authapi.Config{
     Prefix: "/auth", // optional; prefixes all default page and backend routes
     UI: nil, // optional; set an authapi.Frontend to replace the built-in UI
     SessionKey: key, // load a stable secret from environment/config in production
-    FrontendOptions: config.Style{Theme: "forest"},
+    // SessionJWT keeps revocable session IDs in the database (the default in
+    // this demo); SessionCookie is a stateless HMAC-signed cookie.
+    SessionMode: authapi.SessionJWT,
+    // Used for reset links and OAuth callbacks instead of trusting Host headers.
+    PublicBaseURL: "https://app.example.com",
+    FrontendOptions: config.Style{Theme: "default"},
     // ResetNotifier: notify.NewSMTP(...), // email, Telegram, SMS, or custom
     // SendPasswordReset: func(ctx context.Context, to, resetURL string) error { ... },
 }
@@ -30,14 +35,16 @@ if err := auth.Init(); err != nil {
 ```
 
 You can also pass an existing `*sql.DB` using `sqlstore.New(sqlstore.Config{DB: db, Dialect: sqlstore.MySQL})`,
-or `&sqlstore.Store{DB: db, Dialect: sqlstore.PostgreSQL}`. MySQL/PostgreSQL
-drivers must be imported and registered by the application. `sqlstore.Store`
-also exposes `AutoMigrate(ctx)` for manual migrations.
+or `&sqlstore.Store{DB: db, Dialect: sqlstore.PostgreSQL}`. SQLite is bundled;
+import and register the MySQL/PostgreSQL driver in the application when using
+those dialects. `sqlstore.Store` also exposes `AutoMigrate(ctx)` for manual
+migrations.
 
 `auth.Init()` initializes the store, runs migrations, and mounts the default
 frontend and backend routes. The default SQLite configuration creates `auth.db`
-and the `auth_users`, `auth_users_identities`, and
-`auth_users_password_resets` tables automatically. Set `SkipAutoMigrate: true`
+and the `auth_users`, `auth_users_identities`,
+`auth_users_password_resets`, and `auth_users_sessions` tables automatically.
+Set `SkipAutoMigrate: true`
 to manage migrations yourself, or call `store.AutoMigrate(ctx)` explicitly.
 For `sqlstore.MySQL` or `sqlstore.PostgreSQL`, import and register the matching
 driver and provide its DSN. If the driver registers a different name, set
@@ -49,6 +56,24 @@ To replace the frontend, set `Config.UI` to any implementation of
 its `Mount` call. To use another database, implement `authapi.Store`; optionally
 implement `Init(context.Context) error` to initialize its schema during
 `auth.Init()`. `sqlstore.Store` also implements `authapi.ExternalIdentityStore`.
+
+## Sessions
+
+`SessionMode` selects how sessions are stored:
+
+- `authapi.SessionJWT` signs an HS256 JWT and stores only its random session ID
+  in `auth_users_sessions`. `Module.CurrentUser` checks that record, so logout,
+  password reset, or deleting the row revokes the session immediately.
+- `authapi.SessionCookie` is the stateless HMAC-signed cookie. It also embeds a
+  password-hash version, so a password reset invalidates older cookies.
+
+Both modes set the token in an `HttpOnly`, `SameSite=Lax` cookie and accept
+`Authorization: Bearer <token>` for API clients. A form login that sends
+`Accept: application/json` returns the token in the JSON body. The token is not
+written to the server log. `SessionKey` must be at least 32 bytes; generate one
+with `authapi.NewSessionKey()` or `openssl rand -hex 32` and keep it stable.
+`PublicBaseURL` should be the canonical external URL; without it, reset links and
+OAuth callbacks are only built for loopback hosts.
 
 ## Google and Telegram auth
 
@@ -76,7 +101,7 @@ config := authapi.Config{
     Database:        users,
     Prefix:          "/auth",
     SessionKey:      key,
-    FrontendOptions: config.Style{Theme: "forest"},
+    FrontendOptions: config.Style{Theme: "default"},
     Providers:       providers,
 }
 auth := authapi.New(config)
@@ -137,8 +162,12 @@ SMTP port 587 uses STARTTLS and port 465 uses implicit TLS. Third-party relays
 use the same fields. The Telegram and Twilio senders in the demo use one fixed
 test destination from the environment; in production, resolve the destination
 for the account and call `SendReset`/`SendSMS` directly. The legacy
-`Config.SendPasswordReset` callback still works when `ResetNotifier` is nil. If
-neither is set, the local demo returns the reset link and code in the response.
+`Config.SendPasswordReset` callback still works when `ResetNotifier` is nil.
+
+If neither is configured, the request is accepted but no token is created. For a
+local demo, `Config.DevResetFallback` (with `AUTH_DEV_RESET=1`) returns the link
+and code in the response, but only for loopback requests. Never enable it on a
+public host.
 
 ## Use auth from another module
 

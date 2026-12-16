@@ -52,8 +52,7 @@ func (p *TelegramProvider) Validate() error {
 	return nil
 }
 
-// StartHTML renders a small page containing the official Telegram Login Widget.
-// The widget redirects back to callbackURL with signed Telegram parameters.
+// StartHTML renders the Telegram sign-in widget for callbackURL.
 func (p *TelegramProvider) StartHTML(callbackURL string) string {
 	bot := strings.TrimPrefix(strings.TrimSpace(p.Config.BotUsername), "@")
 	return `<!doctype html>
@@ -139,9 +138,7 @@ func (p *TelegramProvider) VerifyCallback(values url.Values) (ExternalUser, erro
 	}, nil
 }
 
-// VerifyCallbackWithSecret is kept internal to the provider file via
-// telegramDataCheckString. The signed fields are every received field except
-// "hash", sorted by key and joined as "key=value" lines.
+// telegramDataCheckString formats signed Telegram fields in key order.
 func telegramDataCheckString(values url.Values) string {
 	keys := make([]string, 0, len(values))
 	for key, vals := range values {

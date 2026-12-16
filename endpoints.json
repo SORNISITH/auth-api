@@ -2,7 +2,6 @@
   {"method": "GET", "path": "/auth/login", "label": "Login page", "description": "Sign in with email/password or external providers", "expect_status": 200},
   {"method": "GET", "path": "/auth/register", "label": "Register page", "description": "Create an account or register with Google/Telegram", "expect_status": 200},
   {"method": "GET", "path": "/auth/login/admin", "label": "Admin login", "description": "Admin sign-in page", "expect_status": 200},
-  {"method": "GET", "path": "/auth/api/me", "label": "Session status", "description": "Anonymous request returns 401 JSON", "expect_status": 401, "expect_body": "\"authenticated\":false"},
   {"method": "GET", "path": "/auth/forget", "label": "Forgot password", "description": "Request a password reset link", "expect_status": 200},
   {"method": "GET", "path": "/auth/reset", "label": "Reset password", "description": "Reset with a link token or a typed email/Telegram/SMS code", "expect_status": 200},
   {"method": "GET", "path": "/auth/welcome", "label": "Welcome page", "description": "Page shown after successful sign-in", "expect_status": 200},

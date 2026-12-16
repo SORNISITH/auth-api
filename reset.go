@@ -9,6 +9,7 @@ import (
 	"errors"
 	"html"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -51,12 +52,28 @@ type PasswordResetNotifier interface {
 
 func (m *Module) forgetPassword(c *gin.Context) {
 	email := normalizedEmail(c.PostForm("email"))
-	if email == "" {
+	if !validEmail(email) {
 		message(c, http.StatusBadRequest, "Enter a valid email address.")
+		return
+	}
+	if !m.limiter.allow("forget|"+c.ClientIP()+"|"+email, 5, m.LoginRateWindow) {
+		message(c, http.StatusTooManyRequests, "Too many reset requests. Try again later.")
 		return
 	}
 	store, ok := m.Database.(PasswordResetStore)
 	if !ok {
+		message(c, http.StatusInternalServerError, "Password reset is not configured.")
+		return
+	}
+	devFallback := m.DevResetFallback && isLoopbackAddr(c.Request.RemoteAddr)
+	if m.ResetNotifier == nil && m.SendPasswordReset == nil && !devFallback {
+		log.Printf("auth-api: password reset requested but no delivery method is configured")
+		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
+		return
+	}
+	baseURL, err := m.publicBaseURL(c)
+	if err != nil {
+		log.Printf("auth-api: %v", err)
 		message(c, http.StatusInternalServerError, "Password reset is not configured.")
 		return
 	}
@@ -82,7 +99,7 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		message(c, http.StatusInternalServerError, "Could not create reset link.")
 		return
 	}
-	resetURL := requestBaseURL(c) + m.Routes.ResetPage + "?token=" + token
+	resetURL := baseURL + m.Routes.ResetPage + "?token=" + token
 	msg := PasswordResetMessage{
 		UserID: user.ID, Email: user.Email, Username: user.Username,
 		Link: resetURL, Code: token, ExpiresAt: expiresAt,
@@ -105,8 +122,8 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
 		return
 	}
-	// Local demo fallback when no email sender is configured.
-	log.Printf("auth-api: password reset link for %s: %s", user.Email, resetURL)
+	// Local development only: the response contains the token, so this path is
+	// restricted to loopback requests and an explicit DevResetFallback opt-in.
 	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(
 		`<p role="status">Reset link ready for `+html.EscapeString(user.Email)+`.</p>`+
 			`<p><a href="`+html.EscapeString(resetURL)+`">Continue to reset password</a></p>`+
@@ -121,6 +138,10 @@ func (m *Module) resetPassword(c *gin.Context) {
 	}
 	password := c.PostForm("password")
 	confirm := c.PostForm("confirm")
+	if !m.limiter.allow("reset|"+c.ClientIP(), 20, m.LoginRateWindow) {
+		message(c, http.StatusTooManyRequests, "Too many reset attempts. Try again later.")
+		return
+	}
 	if token == "" {
 		message(c, http.StatusBadRequest, "Reset link is invalid or expired.")
 		return
@@ -159,6 +180,11 @@ func (m *Module) resetPassword(c *gin.Context) {
 		message(c, http.StatusInternalServerError, "Could not reset password.")
 		return
 	}
+	if sessions, ok := m.Database.(SessionStore); ok {
+		if err := sessions.DeleteUserSessions(ctx, user.ID); err != nil {
+			log.Printf("auth-api: revoke sessions after password reset failed: %v", err)
+		}
+	}
 	redirect(c, m.Routes.LoginPage)
 }
 
@@ -175,13 +201,38 @@ func hashResetToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func requestBaseURL(c *gin.Context) string {
+// publicBaseURL returns a trusted base URL for reset and callback links.
+func (m *Module) publicBaseURL(c *gin.Context) (string, error) {
+	if base := strings.TrimRight(strings.TrimSpace(m.PublicBaseURL), "/"); base != "" {
+		return base, nil
+	}
+	if !isLoopbackHost(c.Request.Host) {
+		return "", errors.New("auth-api: PublicBaseURL is required for reset links")
+	}
 	scheme := "http"
 	if c.Request.TLS != nil {
 		scheme = "https"
 	}
-	if forwarded := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0]); forwarded != "" {
-		scheme = forwarded
+	return scheme + "://" + c.Request.Host, nil
+}
+
+func isLoopbackHost(host string) bool {
+	trimmed := host
+	if withoutPort, _, err := net.SplitHostPort(host); err == nil {
+		trimmed = withoutPort
 	}
-	return scheme + "://" + c.Request.Host
+	if strings.EqualFold(trimmed, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(trimmed, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopbackAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

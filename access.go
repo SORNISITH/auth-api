@@ -3,14 +3,14 @@ package authapi
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 const userContextKey = "authapi.current_user"
 
-// Authenticator is the small interface other modules can depend on to read the
-// signed-in user or protect their own routes without importing internals.
+// Authenticator lets other modules identify users and protect routes.
 type Authenticator interface {
 	CurrentUser(c *gin.Context) (User, bool)
 	InjectUser() gin.HandlerFunc
@@ -19,14 +19,24 @@ type Authenticator interface {
 
 var _ Authenticator = (*Module)(nil)
 
-// CurrentUser resolves the signed session cookie into the stored User.
+// CurrentUser resolves a valid session to its user account.
 func (m *Module) CurrentUser(c *gin.Context) (User, bool) {
-	id, email, ok := SessionUser(c, m.CookieName, m.SessionKey)
+	claims, ok := m.sessionClaims(c)
 	if !ok || m.Database == nil {
 		return User{}, false
 	}
-	user, err := m.Database.FindUserByEmail(c.Request.Context(), email)
-	if err != nil || user.ID != id {
+	if m.SessionMode == SessionJWT {
+		store, ok := m.Database.(SessionStore)
+		if !ok || claims.ID == "" {
+			return User{}, false
+		}
+		session, err := store.FindSession(c.Request.Context(), claims.ID)
+		if err != nil || session.UserID != claims.Subject || time.Now().After(session.ExpiresAt) {
+			return User{}, false
+		}
+	}
+	user, err := m.Database.FindUserByEmail(c.Request.Context(), claims.Email)
+	if err != nil || user.ID != claims.Subject || sessionVersion(user.PasswordHash) != claims.Version {
 		return User{}, false
 	}
 	return user, true
@@ -36,8 +46,7 @@ func setContextUser(c *gin.Context, user User) {
 	c.Set(userContextKey, user)
 }
 
-// CurrentUser returns the User injected by Module.InjectUser or RequireAuth.
-// Other modules can call this from their own handlers.
+// CurrentUser returns the user stored in the Gin context.
 func CurrentUser(c *gin.Context) (User, bool) {
 	value, ok := c.Get(userContextKey)
 	if !ok {
@@ -47,8 +56,7 @@ func CurrentUser(c *gin.Context) (User, bool) {
 	return user, ok
 }
 
-// InjectUser attaches the current user to the Gin context when signed in and
-// continues the request chain. Use CurrentUser(c) in downstream handlers.
+// InjectUser adds the signed-in user to the Gin context.
 func (m *Module) InjectUser() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if user, ok := m.CurrentUser(c); ok {
@@ -58,8 +66,7 @@ func (m *Module) InjectUser() gin.HandlerFunc {
 	}
 }
 
-// RequireAuth blocks unauthenticated requests. API callers receive 401 JSON;
-// browser requests are redirected to the configured login page.
+// RequireAuth rejects anonymous requests or redirects them to login.
 func (m *Module) RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user, ok := m.CurrentUser(c)

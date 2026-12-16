@@ -56,6 +56,8 @@ type SMTPConfig struct {
 	Password    string
 	From        string
 	ImplicitTLS bool
+	// Timeout bounds dialing and the whole SMTP conversation. Defaults to 15s.
+	Timeout time.Duration
 }
 
 // SMTP delivers reset messages through net/smtp.
@@ -104,26 +106,65 @@ func (s *SMTP) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetM
 	}
 	message := []byte(strings.Join(headers, "\r\n") + "\r\n\r\n" + ResetText(msg))
 	address := net.JoinHostPort(host, strconv.Itoa(s.Config.Port))
-	if s.Config.ImplicitTLS || s.Config.Port == 465 {
-		return sendImplicitTLS(ctx, address, host, auth, from, to, message)
+	timeout := s.Config.Timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
 	}
-	return smtp.SendMail(address, auth, from, []string{to}, message)
+	if s.Config.ImplicitTLS || s.Config.Port == 465 {
+		return sendImplicitTLS(ctx, address, host, auth, from, to, message, timeout)
+	}
+	return sendSTARTTLS(ctx, address, host, auth, from, to, message, timeout)
 }
 
-func sendImplicitTLS(ctx context.Context, address, host string, auth smtp.Auth, from, to string, message []byte) error {
-	dialer := &net.Dialer{Timeout: 15 * time.Second}
+func sendSTARTTLS(ctx context.Context, address, host string, auth smtp.Auth, from, to string, message []byte, timeout time.Duration) error {
+	dialer := &net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return fmt.Errorf("notify: connect SMTP: %w", err)
+	}
+	defer conn.Close()
+	setDeadline(conn, ctx, timeout)
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return fmt.Errorf("notify: start SMTP client: %w", err)
+	}
+	secure := false
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+			return fmt.Errorf("notify: STARTTLS: %w", err)
+		}
+		secure = true
+	}
+	if auth != nil && !secure {
+		return errors.New("notify: SMTP server does not offer STARTTLS; refusing to send credentials in clear text")
+	}
+	return smtpDeliver(client, auth, from, to, message)
+}
+
+func sendImplicitTLS(ctx context.Context, address, host string, auth smtp.Auth, from, to string, message []byte, timeout time.Duration) error {
+	dialer := &net.Dialer{Timeout: timeout}
 	conn, err := tls.DialWithDialer(dialer, "tcp", address, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 	if err != nil {
 		return fmt.Errorf("notify: connect SMTP over TLS: %w", err)
 	}
 	defer conn.Close()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	setDeadline(conn, ctx, timeout)
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		return fmt.Errorf("notify: start SMTP client: %w", err)
 	}
+	return smtpDeliver(client, auth, from, to, message)
+}
+
+func setDeadline(conn net.Conn, ctx context.Context, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetDeadline(deadline)
+}
+
+func smtpDeliver(client *smtp.Client, auth smtp.Auth, from, to string, message []byte) error {
 	defer client.Close()
 	if auth != nil {
 		if err := client.Auth(auth); err != nil {
@@ -202,7 +243,8 @@ func (t *Telegram) SendMessage(ctx context.Context, chatID, text string) error {
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response, err := t.client.Do(request)
 	if err != nil {
-		return err
+		// Transport errors include the URL, which carries the bot token.
+		return errors.New(strings.ReplaceAll(err.Error(), t.Config.BotToken, "[redacted]"))
 	}
 	defer response.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
@@ -311,8 +353,7 @@ func NewMulti(notifiers ...authapi.PasswordResetNotifier) *Multi {
 	return &Multi{Notifiers: notifiers}
 }
 
-// SendPasswordReset sends through all notifiers. It succeeds when at least one
-// channel delivers, and joins the errors only when every channel fails.
+// SendPasswordReset sends through every configured notifier and joins failures.
 func (m *Multi) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetMessage) error {
 	if m == nil || len(m.Notifiers) == 0 {
 		return errors.New("notify: no reset notifiers configured")

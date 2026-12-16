@@ -104,8 +104,7 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 	ctx := c.Request.Context()
 	user, err := store.FindUserByProvider(ctx, external.Provider, external.Subject)
 	if err == nil {
-		m.setSession(c, user)
-		redirect(c, m.Routes.WelcomePage)
+		m.startSession(c, user)
 		return
 	}
 	if !errors.Is(err, ErrIdentityNotFound) && !errors.Is(err, ErrUserNotFound) {
@@ -123,8 +122,7 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 				message(c, http.StatusConflict, "Could not link this sign-in method to the account.")
 				return
 			}
-			m.setSession(c, existing)
-			redirect(c, m.Routes.WelcomePage)
+			m.startSession(c, existing)
 			return
 		}
 		if !errors.Is(findErr, ErrUserNotFound) {
@@ -141,16 +139,14 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 	if err != nil {
 		// A concurrent callback may have created the same identity first.
 		if existing, findErr := store.FindUserByProvider(ctx, external.Provider, external.Subject); findErr == nil {
-			m.setSession(c, existing)
-			redirect(c, m.Routes.WelcomePage)
+			m.startSession(c, existing)
 			return
 		}
 		log.Printf("auth-api: create external user failed: %v", err)
 		message(c, http.StatusConflict, "Could not create an account with this sign-in method.")
 		return
 	}
-	m.setSession(c, user)
-	redirect(c, m.Routes.WelcomePage)
+	m.startSession(c, user)
 }
 
 func (m *Module) providerCallbackURL(c *gin.Context, name string) string {
@@ -159,14 +155,21 @@ func (m *Module) providerCallbackURL(c *gin.Context, name string) string {
 			return configured.RedirectURL()
 		}
 	}
-	scheme := "http"
-	if c.Request.TLS != nil {
-		scheme = "https"
+	base, err := m.publicBaseURL(c)
+	if err != nil {
+		log.Printf("auth-api: %v", err)
+		return ""
 	}
-	if forwarded := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0]); forwarded != "" {
-		scheme = forwarded
+	return base + m.Routes.OAuthCallback + "/" + name + "/callback"
+}
+
+func (m *Module) startSession(c *gin.Context, user User) {
+	if _, _, err := m.setSession(c, user); err != nil {
+		logDatabaseError("create session", err)
+		message(c, http.StatusInternalServerError, "Could not complete sign-in.")
+		return
 	}
-	return scheme + "://" + c.Request.Host + m.Routes.OAuthCallback + "/" + name + "/callback"
+	redirect(c, m.Routes.WelcomePage)
 }
 
 func (m *Module) setOAuthState(c *gin.Context, provider, state string) {

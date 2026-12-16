@@ -1,6 +1,6 @@
 // Package sqlstore adapts database/sql connections for auth-api.
-// Import and register your chosen driver in the application, or use the
-// default SQLite configuration with Config + New for zero-setup auto migration.
+// SQLite is bundled with the pure-Go modernc driver for zero-setup use; import
+// and register the MySQL or PostgreSQL driver in the application when needed.
 package sqlstore
 
 import (
@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	authapi "github.com/SORNISITH/auth-api"
@@ -27,7 +28,7 @@ const (
 
 var validTableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
-// Config configures Store using the shared Config -> New(config) -> Init() pattern.
+// Config sets the database handle, dialect, and migration options.
 type Config struct {
 	// DB is an existing database connection. When nil, Init opens one using
 	// Dialect/DSN/DriverName. SQLite defaults to DSN "auth.db" and driver
@@ -60,6 +61,7 @@ var (
 	_ authapi.Store                 = (*Store)(nil)
 	_ authapi.ExternalIdentityStore = (*Store)(nil)
 	_ authapi.PasswordResetStore    = (*Store)(nil)
+	_ authapi.SessionStore          = (*Store)(nil)
 )
 
 // New creates a SQL store using the shared Config pattern.
@@ -74,9 +76,7 @@ func New(config Config) *Store {
 	}
 }
 
-// Init opens the default connection when DB is nil and runs AutoMigrate unless
-// SkipAutoMigrate is set. It creates the default SQLite database file when
-// using the default configuration.
+// Init opens the configured database and creates tables when migration is enabled.
 func (s *Store) Init(ctx context.Context) error {
 	if s.Dialect == "" {
 		s.Dialect = SQLite
@@ -109,7 +109,11 @@ func (s *Store) Init(ctx context.Context) error {
 			}
 			dsn = "auth.db"
 		}
-		db, err := sql.Open(driverName, dsn)
+		openDSN := dsn
+		if s.Dialect == SQLite {
+			openDSN = sqlitePragmas(dsn)
+		}
+		db, err := sql.Open(driverName, openDSN)
 		if err != nil {
 			return fmt.Errorf("sqlstore: open %s: %w", driverName, err)
 		}
@@ -128,7 +132,7 @@ func (s *Store) Init(ctx context.Context) error {
 	return s.AutoMigrate(ctx)
 }
 
-// AutoMigrate creates the users, external identities, and password reset tables.
+// AutoMigrate creates the auth tables used by Store.
 func (s *Store) AutoMigrate(ctx context.Context) error {
 	if s.DB == nil {
 		return errors.New("sqlstore: DB is required")
@@ -169,7 +173,15 @@ func (s *Store) AutoMigrate(ctx context.Context) error {
 		user_id VARCHAR(32) NOT NULL,
 		expires_at BIGINT NOT NULL
 	)`, s.resetsTable())
-	_, err := s.DB.ExecContext(ctx, resetsQuery)
+	if _, err := s.DB.ExecContext(ctx, resetsQuery); err != nil {
+		return err
+	}
+	sessionsQuery := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
+		id VARCHAR(64) PRIMARY KEY,
+		user_id VARCHAR(32) NOT NULL,
+		expires_at BIGINT NOT NULL
+	)`, s.sessionsTable())
+	_, err := s.DB.ExecContext(ctx, sessionsQuery)
 	return err
 }
 
@@ -183,6 +195,7 @@ func (s *Store) Close() error {
 
 func (s *Store) identitiesTable() string { return s.Table + "_identities" }
 func (s *Store) resetsTable() string     { return s.Table + "_password_resets" }
+func (s *Store) sessionsTable() string   { return s.Table + "_sessions" }
 
 func (s *Store) ready() bool {
 	return s.DB != nil && validTableName.MatchString(s.Table)
@@ -198,6 +211,9 @@ func (s *Store) CreateUser(ctx context.Context, email, username string, password
 	}
 	query := fmt.Sprintf("INSERT INTO %s (id, email, username, password_hash) VALUES (%s, %s, %s, %s)", s.Table, s.bind(1), s.bind(2), s.bind(3), s.bind(4))
 	if _, err := s.DB.ExecContext(ctx, query, id, email, username, passwordHash); err != nil {
+		if isUniqueViolation(err) {
+			return authapi.User{}, fmt.Errorf("%w: %v", authapi.ErrEmailExists, err)
+		}
 		return authapi.User{}, err
 	}
 	return authapi.User{ID: id, Email: email, Username: username, PasswordHash: passwordHash}, nil
@@ -216,8 +232,7 @@ func (s *Store) FindUserByEmail(ctx context.Context, email string) (authapi.User
 	return user, err
 }
 
-// FindUserByProvider returns the local account linked to an external provider
-// subject, implementing authapi.ExternalIdentityStore.
+// FindUserByProvider returns the account linked to a provider identity.
 func (s *Store) FindUserByProvider(ctx context.Context, provider, subject string) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
@@ -245,8 +260,7 @@ func (s *Store) LinkProvider(ctx context.Context, userID, provider, subject stri
 	return err
 }
 
-// CreateUserWithProvider creates a passwordless local account and links it to
-// an external provider subject in one transaction.
+// CreateUserWithProvider creates an account and links its provider identity.
 func (s *Store) CreateUserWithProvider(ctx context.Context, email, username, provider, subject string) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
@@ -263,6 +277,9 @@ func (s *Store) CreateUserWithProvider(ctx context.Context, email, username, pro
 	userQuery := fmt.Sprintf("INSERT INTO %s (id, email, username, password_hash) VALUES (%s, %s, %s, %s)",
 		s.Table, s.bind(1), s.bind(2), s.bind(3), s.bind(4))
 	if _, err := tx.ExecContext(ctx, userQuery, id, email, username, []byte{}); err != nil {
+		if isUniqueViolation(err) {
+			return authapi.User{}, fmt.Errorf("%w: %v", authapi.ErrEmailExists, err)
+		}
 		return authapi.User{}, err
 	}
 	identityQuery := fmt.Sprintf("INSERT INTO %s (provider, subject, user_id) VALUES (%s, %s, %s)",
@@ -298,7 +315,7 @@ func (s *Store) CreatePasswordReset(ctx context.Context, userID, tokenHash strin
 	return tx.Commit()
 }
 
-// ConsumePasswordReset validates and deletes a reset token, returning its user.
+// ConsumePasswordReset consumes a valid token and returns its account.
 func (s *Store) ConsumePasswordReset(ctx context.Context, tokenHash string) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
@@ -318,8 +335,17 @@ func (s *Store) ConsumePasswordReset(ctx context.Context, tokenHash string) (aut
 		return authapi.User{}, err
 	}
 	deleteQuery := fmt.Sprintf("DELETE FROM %s WHERE token_hash = %s", s.resetsTable(), s.bind(1))
-	if _, err := tx.ExecContext(ctx, deleteQuery, tokenHash); err != nil {
+	result, err := tx.ExecContext(ctx, deleteQuery, tokenHash)
+	if err != nil {
 		return authapi.User{}, err
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return authapi.User{}, err
+	}
+	if deleted != 1 {
+		// Another request consumed the same token first.
+		return authapi.User{}, authapi.ErrInvalidResetToken
 	}
 	if err := tx.Commit(); err != nil {
 		return authapi.User{}, err
@@ -346,6 +372,88 @@ func (s *Store) UpdatePassword(ctx context.Context, userID string, passwordHash 
 	query := fmt.Sprintf("UPDATE %s SET password_hash = %s WHERE id = %s", s.Table, s.bind(1), s.bind(2))
 	_, err := s.DB.ExecContext(ctx, query, passwordHash, userID)
 	return err
+}
+
+// CreateSession stores a revocable session and removes expired sessions.
+func (s *Store) CreateSession(ctx context.Context, session authapi.Session) error {
+	if !s.ready() {
+		return errors.New("sqlstore: call Init before using Store")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	prune := fmt.Sprintf("DELETE FROM %s WHERE expires_at <= %s", s.sessionsTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, prune, time.Now().Unix()); err != nil {
+		return err
+	}
+	insert := fmt.Sprintf("INSERT INTO %s (id, user_id, expires_at) VALUES (%s, %s, %s)",
+		s.sessionsTable(), s.bind(1), s.bind(2), s.bind(3))
+	if _, err := tx.ExecContext(ctx, insert, session.ID, session.UserID, session.ExpiresAt.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// FindSession returns a live session by ID.
+func (s *Store) FindSession(ctx context.Context, id string) (authapi.Session, error) {
+	if !s.ready() {
+		return authapi.Session{}, errors.New("sqlstore: call Init before using Store")
+	}
+	query := fmt.Sprintf("SELECT id, user_id, expires_at FROM %s WHERE id = %s AND expires_at > %s",
+		s.sessionsTable(), s.bind(1), s.bind(2))
+	var session authapi.Session
+	var expiresAt int64
+	err := s.DB.QueryRowContext(ctx, query, id, time.Now().Unix()).Scan(&session.ID, &session.UserID, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return authapi.Session{}, authapi.ErrSessionNotFound
+	}
+	if err != nil {
+		return authapi.Session{}, err
+	}
+	session.ExpiresAt = time.Unix(expiresAt, 0)
+	return session, nil
+}
+
+// DeleteSession revokes one session.
+func (s *Store) DeleteSession(ctx context.Context, id string) error {
+	if !s.ready() {
+		return errors.New("sqlstore: call Init before using Store")
+	}
+	query := fmt.Sprintf("DELETE FROM %s WHERE id = %s", s.sessionsTable(), s.bind(1))
+	_, err := s.DB.ExecContext(ctx, query, id)
+	return err
+}
+
+// DeleteUserSessions revokes every session owned by a user.
+func (s *Store) DeleteUserSessions(ctx context.Context, userID string) error {
+	if !s.ready() {
+		return errors.New("sqlstore: call Init before using Store")
+	}
+	query := fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.sessionsTable(), s.bind(1))
+	_, err := s.DB.ExecContext(ctx, query, userID)
+	return err
+}
+
+func isUniqueViolation(err error) bool {
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "unique constraint") ||
+		strings.Contains(message, "duplicate entry") ||
+		strings.Contains(message, "duplicate key")
+}
+
+// sqlitePragmas adds a busy timeout and WAL so concurrent writers wait instead
+// of immediately failing with "database is locked".
+func sqlitePragmas(dsn string) string {
+	if strings.Contains(dsn, "_pragma=busy_timeout") {
+		return dsn
+	}
+	separator := "?"
+	if strings.Contains(dsn, "?") {
+		separator = "&"
+	}
+	return dsn + separator + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 }
 
 func (s *Store) bind(n int) string {

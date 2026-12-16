@@ -19,9 +19,8 @@ func (DefaultFrontend) Mount(router gin.IRouter, frontend FrontendConfig) error 
 		RegisterPage: routes.RegisterPage, ForgetPage: routes.ForgetPage,
 		ResetPage: routes.ResetPage, WelcomePage: routes.WelcomePage, LoginBackend: routes.LoginBackend,
 		LoginAdminBackend: routes.LoginAdminBackend, RegisterBackend: routes.RegisterBackend,
-		ForgetBackend: routes.ForgetBackend, WelcomeBackend: routes.WelcomeBackend,
-		ResetBackend: routes.ResetBackend,
-		OAuthStart:   routes.OAuthStart, OAuthCallback: routes.OAuthCallback,
+		ForgetBackend: routes.ForgetBackend,
+		ResetBackend:  routes.ResetBackend,
 	}
 	for _, provider := range frontend.Providers {
 		path.Providers = append(path.Providers, config.Provider{
@@ -64,9 +63,6 @@ func defaultRoutes(routes Routes) Routes {
 	if routes.ForgetBackend == "" {
 		routes.ForgetBackend = "/api/forget"
 	}
-	if routes.WelcomeBackend == "" {
-		routes.WelcomeBackend = "/api/welcome"
-	}
 	if routes.ResetBackend == "" {
 		routes.ResetBackend = "/api/reset"
 	}
@@ -103,7 +99,6 @@ func prefixRoutes(prefix string, routes Routes) Routes {
 	routes.LoginAdminBackend = addPrefix(routes.LoginAdminBackend)
 	routes.RegisterBackend = addPrefix(routes.RegisterBackend)
 	routes.ForgetBackend = addPrefix(routes.ForgetBackend)
-	routes.WelcomeBackend = addPrefix(routes.WelcomeBackend)
 	routes.ResetBackend = addPrefix(routes.ResetBackend)
 	routes.LogoutBackend = addPrefix(routes.LogoutBackend)
 	routes.OAuthStart = addPrefix(routes.OAuthStart)

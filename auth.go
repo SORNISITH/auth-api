@@ -3,14 +3,13 @@ package authapi
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"html"
+	"log"
 	"net/http"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -18,7 +17,17 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-var ErrUserNotFound = errors.New("user not found")
+var (
+	ErrUserNotFound = errors.New("user not found")
+	// ErrEmailExists is returned by Store.CreateUser when the email is taken.
+	ErrEmailExists = errors.New("email already exists")
+)
+
+// dummyPasswordHash keeps login timing constant for unknown accounts.
+var dummyPasswordHash = func() []byte {
+	hash, _ := bcrypt.GenerateFromPassword([]byte("auth-api-dummy-password"), bcrypt.DefaultCost)
+	return hash
+}()
 
 // User is the minimum account data the auth module needs. Store implementations
 // should keep PasswordHash private at rest and enforce uniqueness on Email.
@@ -41,7 +50,7 @@ type Store interface {
 type Routes struct {
 	LoginPage, LoginAdminPage, RegisterPage, ForgetPage, ResetPage, WelcomePage string
 	LoginBackend, LoginAdminBackend, RegisterBackend, ForgetBackend             string
-	WelcomeBackend, ResetBackend, LogoutBackend                                 string
+	ResetBackend, LogoutBackend                                                 string
 	OAuthStart, OAuthCallback                                                   string
 }
 
@@ -68,13 +77,30 @@ type Config struct {
 	SessionKey      []byte
 	CookieName      string
 	CookieSecure    bool
+	SessionMode     SessionMode
 	SessionTTL      time.Duration
+	// PublicBaseURL is the canonical external URL used for reset links and
+	// OAuth callbacks. When empty, request links are only built for loopback
+	// hosts, which keeps a local demo working without trusting Host headers.
+	PublicBaseURL string
+	// AdminEmails lists accounts allowed to use the admin login endpoint. The
+	// admin page is refused when this is empty.
+	AdminEmails []string
+	// DevResetFallback returns the reset link and code in the HTTP response
+	// when no notifier is configured. Only works for loopback requests; never
+	// enable it outside local development.
+	DevResetFallback bool
+	// LoginRateLimit is the number of failed logins allowed per LoginRateWindow
+	// for one IP and email. Defaults to 10; a negative value disables it.
+	LoginRateLimit  int
+	LoginRateWindow time.Duration
 	// ResetTokenTTL controls how long a password reset link is valid.
 	// Defaults to one hour.
 	ResetTokenTTL time.Duration
 	// ResetNotifier delivers reset links and optional verification codes by
-	// email, Telegram, SMS, or any custom channel. When nil, the local demo
-	// fallback displays them in the response.
+	// email, Telegram, SMS, or any custom channel. When nil and no
+	// SendPasswordReset or DevResetFallback is configured, the reset request is
+	// accepted but no token is created.
 	ResetNotifier PasswordResetNotifier
 	// SendPasswordReset is the legacy link-only delivery callback. It is used
 	// only when ResetNotifier is nil.
@@ -84,14 +110,15 @@ type Config struct {
 	Providers []Provider
 }
 
-// Module wires default auth UI pages to register/login handlers. Init returns
-// an error for missing required dependencies or an invalid signing key.
+// Module wires auth handlers and pages to the configured router.
 type Module struct {
 	Config
-	providers map[string]Provider
+	providers  map[string]Provider
+	limiter    *keyLimiter
+	sameOrigin gin.HandlerFunc
 }
 
-// New creates an auth module. The default UI is used when Config.UI is nil.
+// New creates an auth module from Config.
 func New(config Config) *Module {
 	return &Module{Config: config}
 }
@@ -115,12 +142,31 @@ func (m *Module) Init() error {
 	if c.CookieName == "" {
 		c.CookieName = "auth_session"
 	}
+	if c.SessionMode == "" {
+		c.SessionMode = SessionCookie
+	}
+	if c.SessionMode != SessionCookie && c.SessionMode != SessionJWT {
+		return fmt.Errorf("auth-api: unknown SessionMode %q", c.SessionMode)
+	}
+	if c.SessionMode == SessionJWT {
+		if _, ok := c.Database.(SessionStore); !ok {
+			return errors.New("auth-api: SessionMode jwt requires a SessionStore")
+		}
+	}
 	if c.SessionTTL <= 0 {
 		c.SessionTTL = 24 * time.Hour
 	}
 	if c.ResetTokenTTL <= 0 {
 		c.ResetTokenTTL = time.Hour
 	}
+	if c.LoginRateLimit == 0 {
+		c.LoginRateLimit = 10
+	}
+	if c.LoginRateWindow <= 0 {
+		c.LoginRateWindow = 15 * time.Minute
+	}
+	m.limiter = newKeyLimiter()
+	m.sameOrigin = m.sameOriginGuard()
 	m.providers = make(map[string]Provider, len(c.Providers))
 	for _, provider := range c.Providers {
 		if provider == nil {
@@ -162,12 +208,12 @@ func (m *Module) Init() error {
 	if err := frontend.Mount(c.Router, FrontendConfig{Routes: c.Routes, Options: c.FrontendOptions, Providers: links}); err != nil {
 		return fmt.Errorf("auth-api: mount frontend: %w", err)
 	}
-	c.Router.POST(c.Routes.LoginBackend, m.login)
-	c.Router.POST(c.Routes.LoginAdminBackend, m.login)
-	c.Router.POST(c.Routes.RegisterBackend, m.register)
-	c.Router.POST(c.Routes.ForgetBackend, m.forgetPassword)
-	c.Router.POST(c.Routes.ResetBackend, m.resetPassword)
-	c.Router.POST(c.Routes.LogoutBackend, m.logout)
+	c.Router.POST(c.Routes.LoginBackend, m.sameOrigin, m.login)
+	c.Router.POST(c.Routes.LoginAdminBackend, m.sameOrigin, m.adminLogin)
+	c.Router.POST(c.Routes.RegisterBackend, m.sameOrigin, m.register)
+	c.Router.POST(c.Routes.ForgetBackend, m.sameOrigin, m.forgetPassword)
+	c.Router.POST(c.Routes.ResetBackend, m.sameOrigin, m.resetPassword)
+	c.Router.POST(c.Routes.LogoutBackend, m.sameOrigin, m.logout)
 	if len(m.providers) > 0 {
 		c.Router.GET(c.Routes.OAuthStart+"/:provider", m.providerStart)
 		c.Router.GET(c.Routes.OAuthCallback+"/:provider/callback", m.providerCallback)
@@ -177,10 +223,14 @@ func (m *Module) Init() error {
 }
 
 func (m *Module) register(c *gin.Context) {
+	if !m.limiter.allow("register|"+c.ClientIP(), 20, time.Hour) {
+		message(c, http.StatusTooManyRequests, "Too many attempts. Try again later.")
+		return
+	}
 	email := normalizedEmail(c.PostForm("email"))
 	username := strings.TrimSpace(c.PostForm("username"))
 	password := c.PostForm("password")
-	if email == "" || len(username) < 3 || len(username) > 30 || len(password) < 8 || len(password) > 72 {
+	if !validEmail(email) || len(username) < 3 || len(username) > 30 || len(password) < 8 || len(password) > 72 {
 		message(c, http.StatusBadRequest, "Enter a valid email, username, and a password between 8 and 72 bytes.")
 		return
 	}
@@ -191,72 +241,102 @@ func (m *Module) register(c *gin.Context) {
 	}
 	user, err := m.Database.CreateUser(c.Request.Context(), email, username, hash)
 	if err != nil {
-		message(c, http.StatusConflict, "An account with that email may already exist.")
+		if errors.Is(err, ErrEmailExists) {
+			message(c, http.StatusConflict, "An account with that email may already exist.")
+			return
+		}
+		logDatabaseError("create user", err)
+		message(c, http.StatusInternalServerError, "Could not create account.")
 		return
 	}
-	m.setSession(c, user)
+	if _, _, err := m.setSession(c, user); err != nil {
+		logDatabaseError("create session", err)
+		message(c, http.StatusInternalServerError, "Could not create account.")
+		return
+	}
 	redirect(c, m.Routes.WelcomePage)
 }
 
 func (m *Module) login(c *gin.Context) {
 	email := normalizedEmail(c.PostForm("email"))
 	password := c.PostForm("password")
+	key := "login|" + c.ClientIP() + "|" + email
+	if !m.limiter.allow(key, m.LoginRateLimit, m.LoginRateWindow) {
+		message(c, http.StatusTooManyRequests, "Too many sign-in attempts. Try again later.")
+		return
+	}
 	user, err := m.Database.FindUserByEmail(c.Request.Context(), email)
-	if err != nil || bcrypt.CompareHashAndPassword(user.PasswordHash, []byte(password)) != nil {
+	hash := dummyPasswordHash
+	if err == nil {
+		hash = user.PasswordHash
+	}
+	// Always compare so unknown emails cost the same as known ones.
+	matches := bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil
+	if err != nil || !matches {
 		message(c, http.StatusUnauthorized, "Email or password is incorrect.")
 		return
 	}
-	m.setSession(c, user)
+	m.limiter.reset(key)
+	token, expiresAt, err := m.setSession(c, user)
+	if err != nil {
+		logDatabaseError("create session", err)
+		message(c, http.StatusInternalServerError, "Could not sign in.")
+		return
+	}
+	if wantsJSON(c) {
+		c.JSON(http.StatusOK, gin.H{
+			"authenticated": true, "id": user.ID, "email": user.Email,
+			"username": user.Username, "token": token, "expires_at": expiresAt.UTC(),
+		})
+		return
+	}
 	redirect(c, m.Routes.WelcomePage)
 }
 
+func (m *Module) adminLogin(c *gin.Context) {
+	email := normalizedEmail(c.PostForm("email"))
+	if !m.isAdmin(email) {
+		message(c, http.StatusForbidden, "Admin sign-in is not configured for this account.")
+		return
+	}
+	m.login(c)
+}
+
+func (m *Module) isAdmin(email string) bool {
+	for _, admin := range m.AdminEmails {
+		if normalizedEmail(admin) == email {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Module) logout(c *gin.Context) {
+	if claims, ok := m.sessionClaims(c); ok && m.SessionMode == SessionJWT && claims.ID != "" {
+		if store, ok := m.Database.(SessionStore); ok {
+			if err := store.DeleteSession(c.Request.Context(), claims.ID); err != nil && !errors.Is(err, ErrSessionNotFound) {
+				logDatabaseError("delete session", err)
+			}
+		}
+	}
 	http.SetCookie(c.Writer, &http.Cookie{Name: m.CookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode})
 	redirect(c, m.Routes.LoginPage)
 }
 
-func (m *Module) setSession(c *gin.Context, user User) {
-	expires := time.Now().Add(m.SessionTTL).Unix()
-	payload := base64.RawURLEncoding.EncodeToString([]byte(user.ID + "\n" + user.Email + "\n" + fmt.Sprint(expires)))
-	mac := hmac.New(sha256.New, m.SessionKey)
-	_, _ = mac.Write([]byte(payload))
-	value := payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	http.SetCookie(c.Writer, &http.Cookie{Name: m.CookieName, Value: value, Path: "/", Expires: time.Unix(expires, 0), MaxAge: int(m.SessionTTL.Seconds()), HttpOnly: true, Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode})
+func validEmail(email string) bool {
+	if email == "" || len(email) > 320 || strings.ContainsAny(email, " \t\r\n") {
+		return false
+	}
+	address, err := mail.ParseAddress(email)
+	return err == nil && strings.EqualFold(address.Address, email)
 }
 
-// SessionUser verifies the signed cookie and returns the account identity.
-// Applications can use it in their own authorization middleware.
-func SessionUser(c *gin.Context, cookieName string, key []byte) (id, email string, ok bool) {
-	cookie, err := c.Request.Cookie(cookieName)
-	if err != nil || len(key) < 32 {
-		return "", "", false
-	}
-	parts := strings.Split(cookie.Value, ".")
-	if len(parts) != 2 {
-		return "", "", false
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", "", false
-	}
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte(parts[0]))
-	if !hmac.Equal(sig, mac.Sum(nil)) {
-		return "", "", false
-	}
-	data, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return "", "", false
-	}
-	fields := strings.Split(string(data), "\n")
-	if len(fields) != 3 {
-		return "", "", false
-	}
-	var expires int64
-	if _, err := fmt.Sscan(fields[2], &expires); err != nil || time.Now().Unix() >= expires {
-		return "", "", false
-	}
-	return fields[0], fields[1], fields[0] != ""
+func wantsJSON(c *gin.Context) bool {
+	return strings.Contains(c.GetHeader("Accept"), "application/json")
+}
+
+func logDatabaseError(operation string, err error) {
+	log.Printf("auth-api: %s failed: %v", operation, err)
 }
 
 func normalizedEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
