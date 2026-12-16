@@ -1,0 +1,112 @@
+package authapi
+
+import (
+	"strings"
+
+	"github.com/SORNISITH/auth-ui"
+	"github.com/SORNISITH/auth-ui/config"
+	"github.com/gin-gonic/gin"
+)
+
+// DefaultFrontend mounts pages from the auth-ui module.
+type DefaultFrontend struct{}
+
+func (DefaultFrontend) Mount(router gin.IRouter, frontend FrontendConfig) error {
+	style, _ := frontend.Options.(config.Style)
+	routes := frontend.Routes
+	path := config.Path{
+		LoginPage: routes.LoginPage, LoginAdminPage: routes.LoginAdminPage,
+		RegisterPage: routes.RegisterPage, ForgetPage: routes.ForgetPage,
+		ResetPage: routes.ResetPage, WelcomePage: routes.WelcomePage, LoginBackend: routes.LoginBackend,
+		LoginAdminBackend: routes.LoginAdminBackend, RegisterBackend: routes.RegisterBackend,
+		ForgetBackend: routes.ForgetBackend, WelcomeBackend: routes.WelcomeBackend,
+		ResetBackend: routes.ResetBackend,
+		OAuthStart:   routes.OAuthStart, OAuthCallback: routes.OAuthCallback,
+	}
+	for _, provider := range frontend.Providers {
+		path.Providers = append(path.Providers, config.Provider{
+			ID: provider.Name, Label: provider.Label, URL: provider.URL,
+		})
+	}
+	ui := authui.Config{Router: router, Path: path, Style: style}
+	ui.Init()
+	return nil
+}
+
+func defaultRoutes(routes Routes) Routes {
+	if routes.LoginPage == "" {
+		routes.LoginPage = "/login"
+	}
+	if routes.LoginAdminPage == "" {
+		routes.LoginAdminPage = "/login/admin"
+	}
+	if routes.RegisterPage == "" {
+		routes.RegisterPage = "/register"
+	}
+	if routes.ForgetPage == "" {
+		routes.ForgetPage = "/forget"
+	}
+	if routes.ResetPage == "" {
+		routes.ResetPage = "/reset"
+	}
+	if routes.WelcomePage == "" {
+		routes.WelcomePage = "/welcome"
+	}
+	if routes.LoginBackend == "" {
+		routes.LoginBackend = "/api/login"
+	}
+	if routes.LoginAdminBackend == "" {
+		routes.LoginAdminBackend = "/api/admin"
+	}
+	if routes.RegisterBackend == "" {
+		routes.RegisterBackend = "/api/register"
+	}
+	if routes.ForgetBackend == "" {
+		routes.ForgetBackend = "/api/forget"
+	}
+	if routes.WelcomeBackend == "" {
+		routes.WelcomeBackend = "/api/welcome"
+	}
+	if routes.ResetBackend == "" {
+		routes.ResetBackend = "/api/reset"
+	}
+	if routes.LogoutBackend == "" {
+		routes.LogoutBackend = "/api/logout"
+	}
+	if routes.OAuthStart == "" {
+		routes.OAuthStart = "/api/oauth"
+	}
+	if routes.OAuthCallback == "" {
+		routes.OAuthCallback = "/api/oauth"
+	}
+	return routes
+}
+
+func prefixRoutes(prefix string, routes Routes) Routes {
+	prefix = "/" + strings.Trim(strings.TrimSpace(prefix), "/")
+	if prefix == "/" {
+		return routes
+	}
+	addPrefix := func(route string) string {
+		if route == prefix || strings.HasPrefix(route, prefix+"/") {
+			return route
+		}
+		return prefix + "/" + strings.TrimLeft(route, "/")
+	}
+	routes.LoginPage = addPrefix(routes.LoginPage)
+	routes.LoginAdminPage = addPrefix(routes.LoginAdminPage)
+	routes.RegisterPage = addPrefix(routes.RegisterPage)
+	routes.ForgetPage = addPrefix(routes.ForgetPage)
+	routes.ResetPage = addPrefix(routes.ResetPage)
+	routes.WelcomePage = addPrefix(routes.WelcomePage)
+	routes.LoginBackend = addPrefix(routes.LoginBackend)
+	routes.LoginAdminBackend = addPrefix(routes.LoginAdminBackend)
+	routes.RegisterBackend = addPrefix(routes.RegisterBackend)
+	routes.ForgetBackend = addPrefix(routes.ForgetBackend)
+	routes.WelcomeBackend = addPrefix(routes.WelcomeBackend)
+	routes.ResetBackend = addPrefix(routes.ResetBackend)
+	routes.LogoutBackend = addPrefix(routes.LogoutBackend)
+	routes.OAuthStart = addPrefix(routes.OAuthStart)
+	routes.OAuthCallback = addPrefix(routes.OAuthCallback)
+	return routes
+}

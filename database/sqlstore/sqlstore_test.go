@@ -1,0 +1,70 @@
+package sqlstore
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	authapi "github.com/SORNISITH/auth-api"
+)
+
+func TestInitAutoMigrateAndReset(t *testing.T) {
+	ctx := context.Background()
+	store := New(Config{
+		Dialect: SQLite,
+		DSN:     filepath.Join(t.TempDir(), "auth.db"),
+	})
+	if err := store.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	user, err := store.CreateUser(ctx, "user@example.com", "user", []byte("hash"))
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := store.CreatePasswordReset(ctx, user.ID, "token-hash", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreatePasswordReset: %v", err)
+	}
+	got, err := store.ConsumePasswordReset(ctx, "token-hash")
+	if err != nil {
+		t.Fatalf("ConsumePasswordReset: %v", err)
+	}
+	if got.ID != user.ID || got.Email != user.Email {
+		t.Fatalf("unexpected user: %+v", got)
+	}
+	if _, err := store.ConsumePasswordReset(ctx, "token-hash"); !errors.Is(err, authapi.ErrInvalidResetToken) {
+		t.Fatalf("reused reset token error = %v, want ErrInvalidResetToken", err)
+	}
+	if err := store.UpdatePassword(ctx, user.ID, []byte("new-hash")); err != nil {
+		t.Fatalf("UpdatePassword: %v", err)
+	}
+	updated, err := store.FindUserByEmail(ctx, "user@example.com")
+	if err != nil || string(updated.PasswordHash) != "new-hash" {
+		t.Fatalf("updated user = %+v, err = %v", updated, err)
+	}
+}
+
+func TestSkipAutoMigrate(t *testing.T) {
+	ctx := context.Background()
+	store := New(Config{
+		Dialect:         SQLite,
+		DSN:             filepath.Join(t.TempDir(), "manual.db"),
+		SkipAutoMigrate: true,
+	})
+	if err := store.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	if _, err := store.CreateUser(ctx, "user@example.com", "user", []byte("hash")); err == nil {
+		t.Fatal("expected CreateUser to fail before AutoMigrate")
+	}
+	if err := store.AutoMigrate(ctx); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	if _, err := store.CreateUser(ctx, "user@example.com", "user", []byte("hash")); err != nil {
+		t.Fatalf("CreateUser after AutoMigrate: %v", err)
+	}
+}
