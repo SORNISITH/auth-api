@@ -130,3 +130,37 @@ func TestSkipAutoMigrate(t *testing.T) {
 		t.Fatalf("CreateUser after AutoMigrate: %v", err)
 	}
 }
+
+func TestFindUserByIDAndListUsers(t *testing.T) {
+	ctx := context.Background()
+	store := New(Config{Dialect: SQLite, DSN: filepath.Join(t.TempDir(), "users.db")})
+	if err := store.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	u2, err := store.CreateUser(ctx, "bob@example.com", "bob", []byte("hash2"))
+	if err != nil {
+		t.Fatalf("CreateUser bob: %v", err)
+	}
+	u1, err := store.CreateUser(ctx, "alice@example.com", "alice", []byte("hash1"))
+	if err != nil {
+		t.Fatalf("CreateUser alice: %v", err)
+	}
+
+	found, err := store.FindUserByID(ctx, u1.ID)
+	if err != nil || found.Email != "alice@example.com" {
+		t.Fatalf("FindUserByID = %+v, err = %v", found, err)
+	}
+	if _, err := store.FindUserByID(ctx, "missing"); !errors.Is(err, authapi.ErrUserNotFound) {
+		t.Fatalf("FindUserByID missing error = %v, want ErrUserNotFound", err)
+	}
+
+	users, err := store.ListUsers(ctx)
+	if err != nil {
+		t.Fatalf("ListUsers: %v", err)
+	}
+	if len(users) != 2 || users[0].ID != u1.ID || users[1].ID != u2.ID {
+		t.Fatalf("ListUsers = %+v, want [alice bob]", users)
+	}
+}

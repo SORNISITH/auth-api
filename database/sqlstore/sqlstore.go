@@ -232,6 +232,43 @@ func (s *Store) FindUserByEmail(ctx context.Context, email string) (authapi.User
 	return user, err
 }
 
+// FindUserByID returns the user record matching id.
+func (s *Store) FindUserByID(ctx context.Context, id string) (authapi.User, error) {
+	if !s.ready() {
+		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
+	}
+	query := fmt.Sprintf("SELECT id, email, username, password_hash FROM %s WHERE id = %s", s.Table, s.bind(1))
+	var user authapi.User
+	err := s.DB.QueryRowContext(ctx, query, id).Scan(&user.ID, &user.Email, &user.Username, &user.PasswordHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return authapi.User{}, authapi.ErrUserNotFound
+	}
+	return user, err
+}
+
+// ListUsers returns all registered users ordered by email.
+func (s *Store) ListUsers(ctx context.Context) ([]authapi.User, error) {
+	if !s.ready() {
+		return nil, errors.New("sqlstore: call Init before using Store")
+	}
+	query := fmt.Sprintf("SELECT id, email, username FROM %s ORDER BY email ASC", s.Table)
+	rows, err := s.DB.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var users []authapi.User
+	for rows.Next() {
+		var user authapi.User
+		if err := rows.Scan(&user.ID, &user.Email, &user.Username); err != nil {
+			return nil, err
+		}
+		users = append(users, user)
+	}
+	return users, rows.Err()
+}
+
 // FindUserByProvider returns the account linked to a provider identity.
 func (s *Store) FindUserByProvider(ctx context.Context, provider, subject string) (authapi.User, error) {
 	if !s.ready() {

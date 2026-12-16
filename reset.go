@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // ErrInvalidResetToken is returned when a password reset token is unknown,
@@ -146,8 +145,8 @@ func (m *Module) resetPassword(c *gin.Context) {
 		message(c, http.StatusBadRequest, "Reset link is invalid or expired.")
 		return
 	}
-	if len(password) < 8 || len(password) > 72 {
-		message(c, http.StatusBadRequest, "Password must be between 8 and 72 bytes.")
+	if len(password) < 8 || len(password) > maxPasswordLength {
+		message(c, http.StatusBadRequest, "Password must be between 8 and 1024 bytes.")
 		return
 	}
 	if confirm != "" && confirm != password {
@@ -170,7 +169,7 @@ func (m *Module) resetPassword(c *gin.Context) {
 		message(c, http.StatusInternalServerError, "Could not reset password.")
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := hashPassword(password)
 	if err != nil {
 		message(c, http.StatusInternalServerError, "Could not reset password.")
 		return

@@ -63,6 +63,12 @@ if err := auth.Init(); err != nil {
 | `DriverName` | `string` | Optional `database/sql` driver override |
 | `SkipAutoMigrate` | `bool` | Skip `AutoMigrate` in `Init` |
 
+## Password storage
+
+New registrations and password resets use Argon2id with a random salt. Existing
+bcrypt hashes remain valid and are upgraded after a successful login when the
+configured store supports password updates. Passwords may be up to 1024 bytes.
+
 ## API
 
 - `authapi.New(config Config) *Module`

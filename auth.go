@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"golang.org/x/crypto/bcrypt"
 )
 
 var (
@@ -22,12 +21,6 @@ var (
 	// ErrEmailExists is returned by Store.CreateUser when the email is taken.
 	ErrEmailExists = errors.New("email already exists")
 )
-
-// dummyPasswordHash keeps login timing constant for unknown accounts.
-var dummyPasswordHash = func() []byte {
-	hash, _ := bcrypt.GenerateFromPassword([]byte("auth-api-dummy-password"), bcrypt.DefaultCost)
-	return hash
-}()
 
 // User is the minimum account data the auth module needs. Store implementations
 // should keep PasswordHash private at rest and enforce uniqueness on Email.
@@ -230,11 +223,11 @@ func (m *Module) register(c *gin.Context) {
 	email := normalizedEmail(c.PostForm("email"))
 	username := strings.TrimSpace(c.PostForm("username"))
 	password := c.PostForm("password")
-	if !validEmail(email) || len(username) < 3 || len(username) > 30 || len(password) < 8 || len(password) > 72 {
-		message(c, http.StatusBadRequest, "Enter a valid email, username, and a password between 8 and 72 bytes.")
+	if !validEmail(email) || len(username) < 3 || len(username) > 30 || len(password) < 8 || len(password) > maxPasswordLength {
+		message(c, http.StatusBadRequest, "Enter a valid email, username, and a password between 8 and 1024 bytes.")
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := hashPassword(password)
 	if err != nil {
 		message(c, http.StatusInternalServerError, "Could not create account.")
 		return
@@ -267,14 +260,36 @@ func (m *Module) login(c *gin.Context) {
 	}
 	user, err := m.Database.FindUserByEmail(c.Request.Context(), email)
 	hash := dummyPasswordHash
-	if err == nil {
+	hasPasswordHash := err == nil && len(user.PasswordHash) > 0
+	if hasPasswordHash {
 		hash = user.PasswordHash
 	}
-	// Always compare so unknown emails cost the same as known ones.
-	matches := bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil
-	if err != nil || !matches {
+	// Always verify so unknown emails cost the same as known ones.
+	candidate := password
+	tooLong := len(candidate) > maxPasswordLength
+	if tooLong {
+		candidate = "auth-api-invalid-password"
+	}
+	matches, upgrade := verifyPassword(hash, candidate)
+	if tooLong {
+		matches = false
+	}
+	if err != nil || !hasPasswordHash || !matches {
 		message(c, http.StatusUnauthorized, "Email or password is incorrect.")
 		return
+	}
+	if upgrade {
+		if upgraded, hashErr := hashPassword(password); hashErr != nil {
+			log.Printf("auth-api: password hash upgrade failed for user %q: %v", user.ID, hashErr)
+		} else if updater, ok := m.Database.(interface {
+			UpdatePassword(context.Context, string, []byte) error
+		}); ok {
+			if updateErr := updater.UpdatePassword(c.Request.Context(), user.ID, upgraded); updateErr != nil {
+				logDatabaseError("upgrade password hash", updateErr)
+			} else {
+				user.PasswordHash = upgraded
+			}
+		}
 	}
 	m.limiter.reset(key)
 	token, expiresAt, err := m.setSession(c, user)
