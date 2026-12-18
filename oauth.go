@@ -164,7 +164,7 @@ func (m *Module) providerCallbackURL(c *gin.Context, name string) string {
 }
 
 func (m *Module) startSession(c *gin.Context, user User) {
-	if _, _, err := m.setSession(c, user); err != nil {
+	if _, _, _, err := m.setSession(c, user); err != nil {
 		logDatabaseError("create session", err)
 		message(c, http.StatusInternalServerError, "Could not complete sign-in.")
 		return

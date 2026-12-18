@@ -1,6 +1,7 @@
-// Package notify contains optional password-reset delivery helpers for
-// auth-api. SMTP works with your own mail server or a third-party SMTP relay;
-// Telegram and Twilio send the same reset link/code by chat or SMS.
+// Package notify:
+//
+//	cfg.ResetNotifier = notify.FromEnv()
+//	cfg.ResetNotifier = notify.NewMulti(notify.NewSMTP(notify.SMTPConfig{Host: "smtp.x.com", Port: 587, From: "no-reply@x.com"}), myNotifier)
 package notify
 
 import (

@@ -27,9 +27,7 @@ func (DefaultFrontend) Mount(router gin.IRouter, frontend FrontendConfig) error 
 			ID: provider.Name, Label: provider.Label, URL: provider.URL,
 		})
 	}
-	ui := authui.Config{Router: router, Path: path, Style: style}
-	ui.Init()
-	return nil
+	return authui.New(authui.Config{Router: router, Path: path, Style: style}).Init()
 }
 
 func defaultRoutes(routes Routes) Routes {
@@ -69,6 +67,9 @@ func defaultRoutes(routes Routes) Routes {
 	if routes.LogoutBackend == "" {
 		routes.LogoutBackend = "/api/logout"
 	}
+	if routes.RefreshBackend == "" {
+		routes.RefreshBackend = "/api/refresh"
+	}
 	if routes.OAuthStart == "" {
 		routes.OAuthStart = "/api/oauth"
 	}
@@ -101,6 +102,7 @@ func prefixRoutes(prefix string, routes Routes) Routes {
 	routes.ForgetBackend = addPrefix(routes.ForgetBackend)
 	routes.ResetBackend = addPrefix(routes.ResetBackend)
 	routes.LogoutBackend = addPrefix(routes.LogoutBackend)
+	routes.RefreshBackend = addPrefix(routes.RefreshBackend)
 	routes.OAuthStart = addPrefix(routes.OAuthStart)
 	routes.OAuthCallback = addPrefix(routes.OAuthCallback)
 	return routes

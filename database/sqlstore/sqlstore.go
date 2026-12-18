@@ -1,6 +1,7 @@
-// Package sqlstore adapts database/sql connections for auth-api.
-// SQLite is bundled with the pure-Go modernc driver for zero-setup use; import
-// and register the MySQL or PostgreSQL driver in the application when needed.
+// Package sqlstore:
+//
+//	store := sqlstore.New(sqlstore.Config{DB: connector.DB, Dialect: sqlstore.Dialect(connector.Dialect)})
+//	store := sqlstore.New(sqlstore.Config{Dialect: sqlstore.SQLite, DSN: "auth.db"})
 package sqlstore
 
 import (
@@ -28,21 +29,12 @@ const (
 
 var validTableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
-// Config sets the database handle, dialect, and migration options.
 type Config struct {
-	// DB is an existing database connection. When nil, Init opens one using
-	// Dialect/DSN/DriverName. SQLite defaults to DSN "auth.db" and driver
-	// "sqlite" (bundled pure-Go modernc.org/sqlite driver).
-	DB *sql.DB
-	// Dialect defaults to SQLite when empty.
-	Dialect Dialect
-	// DSN is used when DB is nil. Defaults to "auth.db" for SQLite.
-	DSN string
-	// Table is the users table name; default auth_users.
-	Table string
-	// DriverName overrides the database/sql driver used when DB is nil.
-	DriverName string
-	// SkipAutoMigrate disables creating tables during Init.
+	DB              *sql.DB // shared connection; nil -> open DSN
+	Dialect         Dialect // SQLite (default) | PostgreSQL | MySQL
+	DSN             string  // "auth.db"
+	Table           string  // "auth_users"
+	DriverName      string  // "sqlite" | "postgres" | "mysql"
 	SkipAutoMigrate bool
 }
 
@@ -62,6 +54,7 @@ var (
 	_ authapi.ExternalIdentityStore = (*Store)(nil)
 	_ authapi.PasswordResetStore    = (*Store)(nil)
 	_ authapi.SessionStore          = (*Store)(nil)
+	_ authapi.RefreshSessionStore   = (*Store)(nil)
 )
 
 // New creates a SQL store using the shared Config pattern.
@@ -181,7 +174,15 @@ func (s *Store) AutoMigrate(ctx context.Context) error {
 		user_id VARCHAR(32) NOT NULL,
 		expires_at BIGINT NOT NULL
 	)`, s.sessionsTable())
-	_, err := s.DB.ExecContext(ctx, sessionsQuery)
+	if _, err := s.DB.ExecContext(ctx, sessionsQuery); err != nil {
+		return err
+	}
+	refreshQuery := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
+		token_hash VARCHAR(64) PRIMARY KEY,
+		session_id VARCHAR(64) NOT NULL UNIQUE,
+		expires_at BIGINT NOT NULL
+	)`, s.refreshTokensTable())
+	_, err := s.DB.ExecContext(ctx, refreshQuery)
 	return err
 }
 
@@ -193,9 +194,10 @@ func (s *Store) Close() error {
 	return s.DB.Close()
 }
 
-func (s *Store) identitiesTable() string { return s.Table + "_identities" }
-func (s *Store) resetsTable() string     { return s.Table + "_password_resets" }
-func (s *Store) sessionsTable() string   { return s.Table + "_sessions" }
+func (s *Store) identitiesTable() string    { return s.Table + "_identities" }
+func (s *Store) resetsTable() string        { return s.Table + "_password_resets" }
+func (s *Store) sessionsTable() string      { return s.Table + "_sessions" }
+func (s *Store) refreshTokensTable() string { return s.Table + "_refresh_tokens" }
 
 func (s *Store) ready() bool {
 	return s.DB != nil && validTableName.MatchString(s.Table)
@@ -425,9 +427,144 @@ func (s *Store) CreateSession(ctx context.Context, session authapi.Session) erro
 	if _, err := tx.ExecContext(ctx, prune, time.Now().Unix()); err != nil {
 		return err
 	}
+	pruneTokens := fmt.Sprintf("DELETE FROM %s WHERE expires_at <= %s", s.refreshTokensTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, pruneTokens, time.Now().Unix()); err != nil {
+		return err
+	}
 	insert := fmt.Sprintf("INSERT INTO %s (id, user_id, expires_at) VALUES (%s, %s, %s)",
 		s.sessionsTable(), s.bind(1), s.bind(2), s.bind(3))
 	if _, err := tx.ExecContext(ctx, insert, session.ID, session.UserID, session.ExpiresAt.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CreateSessionWithRefresh stores a revocable session and its hashed refresh token atomically.
+func (s *Store) CreateSessionWithRefresh(ctx context.Context, session authapi.Session, tokenHash string) error {
+	if !s.ready() {
+		return errors.New("sqlstore: call Init before using Store")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().Unix()
+	pruneTokens := fmt.Sprintf("DELETE FROM %s WHERE expires_at <= %s", s.refreshTokensTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, pruneTokens, now); err != nil {
+		return err
+	}
+	pruneSessions := fmt.Sprintf("DELETE FROM %s WHERE expires_at <= %s", s.sessionsTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, pruneSessions, now); err != nil {
+		return err
+	}
+	insertSession := fmt.Sprintf("INSERT INTO %s (id, user_id, expires_at) VALUES (%s, %s, %s)",
+		s.sessionsTable(), s.bind(1), s.bind(2), s.bind(3))
+	if _, err := tx.ExecContext(ctx, insertSession, session.ID, session.UserID, session.ExpiresAt.Unix()); err != nil {
+		return err
+	}
+	insertToken := fmt.Sprintf("INSERT INTO %s (token_hash, session_id, expires_at) VALUES (%s, %s, %s)",
+		s.refreshTokensTable(), s.bind(1), s.bind(2), s.bind(3))
+	if _, err := tx.ExecContext(ctx, insertToken, tokenHash, session.ID, session.ExpiresAt.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// FindRefreshSession resolves a live refresh token to its revocable session.
+func (s *Store) FindRefreshSession(ctx context.Context, tokenHash string) (authapi.Session, error) {
+	if !s.ready() {
+		return authapi.Session{}, errors.New("sqlstore: call Init before using Store")
+	}
+	query := fmt.Sprintf(`SELECT s.id, s.user_id, s.expires_at
+		FROM %s AS s JOIN %s AS r ON r.session_id = s.id
+		WHERE r.token_hash = %s AND r.expires_at > %s AND s.expires_at > %s`,
+		s.sessionsTable(), s.refreshTokensTable(), s.bind(1), s.bind(2), s.bind(3))
+	var session authapi.Session
+	var expiresAt int64
+	err := s.DB.QueryRowContext(ctx, query, tokenHash, time.Now().Unix(), time.Now().Unix()).Scan(&session.ID, &session.UserID, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return authapi.Session{}, authapi.ErrInvalidRefreshToken
+	}
+	if err != nil {
+		return authapi.Session{}, err
+	}
+	session.ExpiresAt = time.Unix(expiresAt, 0)
+	return session, nil
+}
+
+// RotateRefreshToken atomically invalidates a refresh token and extends its session.
+func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash string, expiresAt time.Time) (authapi.Session, error) {
+	if !s.ready() {
+		return authapi.Session{}, errors.New("sqlstore: call Init before using Store")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return authapi.Session{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	updateToken := fmt.Sprintf("UPDATE %s SET token_hash = %s, expires_at = %s WHERE token_hash = %s AND expires_at > %s",
+		s.refreshTokensTable(), s.bind(1), s.bind(2), s.bind(3), s.bind(4))
+	result, err := tx.ExecContext(ctx, updateToken, newHash, expiresAt.Unix(), oldHash, time.Now().Unix())
+	if err != nil {
+		return authapi.Session{}, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return authapi.Session{}, err
+	}
+	if changed != 1 {
+		return authapi.Session{}, authapi.ErrInvalidRefreshToken
+	}
+	var sessionID string
+	lookupID := fmt.Sprintf("SELECT session_id FROM %s WHERE token_hash = %s", s.refreshTokensTable(), s.bind(1))
+	if err := tx.QueryRowContext(ctx, lookupID, newHash).Scan(&sessionID); err != nil {
+		return authapi.Session{}, err
+	}
+	updateSession := fmt.Sprintf("UPDATE %s SET expires_at = %s WHERE id = %s", s.sessionsTable(), s.bind(1), s.bind(2))
+	if _, err := tx.ExecContext(ctx, updateSession, expiresAt.Unix(), sessionID); err != nil {
+		return authapi.Session{}, err
+	}
+	var session authapi.Session
+	var storedExpiry int64
+	getSession := fmt.Sprintf("SELECT id, user_id, expires_at FROM %s WHERE id = %s", s.sessionsTable(), s.bind(1))
+	if err := tx.QueryRowContext(ctx, getSession, sessionID).Scan(&session.ID, &session.UserID, &storedExpiry); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return authapi.Session{}, authapi.ErrInvalidRefreshToken
+		}
+		return authapi.Session{}, err
+	}
+	session.ExpiresAt = time.Unix(storedExpiry, 0)
+	if err := tx.Commit(); err != nil {
+		return authapi.Session{}, err
+	}
+	return session, nil
+}
+
+// RevokeRefreshToken removes the refresh token and its session.
+func (s *Store) RevokeRefreshToken(ctx context.Context, tokenHash string) error {
+	if !s.ready() {
+		return errors.New("sqlstore: call Init before using Store")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var sessionID string
+	lookup := fmt.Sprintf("SELECT session_id FROM %s WHERE token_hash = %s", s.refreshTokensTable(), s.bind(1))
+	if err := tx.QueryRowContext(ctx, lookup, tokenHash).Scan(&sessionID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return authapi.ErrInvalidRefreshToken
+		}
+		return err
+	}
+	deleteRefresh := fmt.Sprintf("DELETE FROM %s WHERE session_id = %s", s.refreshTokensTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, deleteRefresh, sessionID); err != nil {
+		return err
+	}
+	deleteSession := fmt.Sprintf("DELETE FROM %s WHERE id = %s", s.sessionsTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, deleteSession, sessionID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -458,9 +595,20 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
 	}
-	query := fmt.Sprintf("DELETE FROM %s WHERE id = %s", s.sessionsTable(), s.bind(1))
-	_, err := s.DB.ExecContext(ctx, query, id)
-	return err
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	deleteRefresh := fmt.Sprintf("DELETE FROM %s WHERE session_id = %s", s.refreshTokensTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, deleteRefresh, id); err != nil {
+		return err
+	}
+	deleteSession := fmt.Sprintf("DELETE FROM %s WHERE id = %s", s.sessionsTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, deleteSession, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteUserSessions revokes every session owned by a user.
@@ -468,9 +616,20 @@ func (s *Store) DeleteUserSessions(ctx context.Context, userID string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
 	}
-	query := fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.sessionsTable(), s.bind(1))
-	_, err := s.DB.ExecContext(ctx, query, userID)
-	return err
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	deleteRefresh := fmt.Sprintf("DELETE FROM %s WHERE session_id IN (SELECT id FROM %s WHERE user_id = %s)", s.refreshTokensTable(), s.sessionsTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, deleteRefresh, userID); err != nil {
+		return err
+	}
+	deleteSession := fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.sessionsTable(), s.bind(1))
+	if _, err := tx.ExecContext(ctx, deleteSession, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func isUniqueViolation(err error) bool {

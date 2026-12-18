@@ -29,6 +29,9 @@ const (
 // ErrSessionNotFound is returned by SessionStore for unknown or expired IDs.
 var ErrSessionNotFound = errors.New("session not found")
 
+// ErrInvalidRefreshToken is returned for an unknown, expired, or reused token.
+var ErrInvalidRefreshToken = errors.New("invalid or expired refresh token")
+
 // Session is the revocable record stored by a SessionStore in JWT mode. Only
 // the random session ID is persisted; the signed token stays with the client.
 type Session struct {
@@ -45,6 +48,14 @@ type SessionStore interface {
 	DeleteUserSessions(ctx context.Context, userID string) error
 }
 
+// RefreshSessionStore stores and rotates hashed refresh tokens for JWT sessions.
+type RefreshSessionStore interface {
+	CreateSessionWithRefresh(ctx context.Context, session Session, refreshTokenHash string) error
+	FindRefreshSession(ctx context.Context, tokenHash string) (Session, error)
+	RotateRefreshToken(ctx context.Context, oldHash, newHash string, expiresAt time.Time) (Session, error)
+	RevokeRefreshToken(ctx context.Context, tokenHash string) error
+}
+
 type sessionClaims struct {
 	Subject   string `json:"sub"`
 	Email     string `json:"email"`
@@ -56,40 +67,159 @@ type sessionClaims struct {
 
 const sessionJWTHeader = `{"alg":"HS256","typ":"JWT"}`
 
-func (m *Module) setSession(c *gin.Context, user User) (string, time.Time, error) {
+func (m *Module) setSession(c *gin.Context, user User) (string, string, time.Time, error) {
 	now := time.Now()
-	expiresAt := now.Add(m.SessionTTL)
+	accessTTL := m.SessionTTL
+	if m.SessionMode == SessionJWT && m.AccessTokenTTL > 0 {
+		accessTTL = m.AccessTokenTTL
+	}
+	accessExpiresAt := now.Add(accessTTL)
 	claims := sessionClaims{
 		Subject:   user.ID,
 		Email:     user.Email,
 		Version:   sessionVersion(user.PasswordHash),
 		IssuedAt:  now.Unix(),
-		ExpiresAt: expiresAt.Unix(),
+		ExpiresAt: accessExpiresAt.Unix(),
 	}
+	refreshToken := ""
 	if m.SessionMode == SessionJWT {
 		store, ok := m.Database.(SessionStore)
 		if !ok {
-			return "", time.Time{}, errors.New("auth-api: SessionJWT requires a SessionStore")
+			return "", "", time.Time{}, errors.New("auth-api: SessionJWT requires a SessionStore")
 		}
 		id, err := newSessionID()
 		if err != nil {
-			return "", time.Time{}, err
+			return "", "", time.Time{}, err
 		}
 		claims.ID = id
-		if err := store.CreateSession(c.Request.Context(), Session{ID: id, UserID: user.ID, ExpiresAt: expiresAt}); err != nil {
-			return "", time.Time{}, err
+		sessionExpiresAt := accessExpiresAt
+		if m.RefreshTokenTTL > 0 {
+			refreshToken, err = randomURLToken(32)
+			if err != nil {
+				return "", "", time.Time{}, err
+			}
+			sessionExpiresAt = now.Add(m.RefreshTokenTTL)
+			refreshStore, ok := m.Database.(RefreshSessionStore)
+			if !ok {
+				return "", "", time.Time{}, errors.New("auth-api: refresh tokens require a RefreshSessionStore")
+			}
+			if err := refreshStore.CreateSessionWithRefresh(c.Request.Context(), Session{ID: id, UserID: user.ID, ExpiresAt: sessionExpiresAt}, hashRefreshToken(refreshToken)); err != nil {
+				return "", "", time.Time{}, err
+			}
+		} else if err := store.CreateSession(c.Request.Context(), Session{ID: id, UserID: user.ID, ExpiresAt: sessionExpiresAt}); err != nil {
+			return "", "", time.Time{}, err
 		}
 	}
 	token, err := signSession(claims, m.SessionKey)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", "", time.Time{}, err
 	}
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name: m.CookieName, Value: token, Path: "/", Expires: expiresAt,
-		MaxAge: int(m.SessionTTL.Seconds()), HttpOnly: true,
+		Name: m.CookieName, Value: token, Path: "/", Expires: accessExpiresAt,
+		MaxAge: int(accessTTL.Seconds()), HttpOnly: true,
 		Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode,
 	})
-	return token, expiresAt, nil
+	if refreshToken != "" {
+		refreshExpiresAt := now.Add(m.RefreshTokenTTL)
+		http.SetCookie(c.Writer, &http.Cookie{
+			Name: m.RefreshCookieName, Value: refreshToken, Path: "/", Expires: refreshExpiresAt,
+			MaxAge: int(m.RefreshTokenTTL.Seconds()), HttpOnly: true,
+			Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode,
+		})
+	}
+	return token, refreshToken, accessExpiresAt, nil
+}
+
+func hashRefreshToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func (m *Module) refresh(c *gin.Context) {
+	if !m.limiter.allow("refresh|"+c.ClientIP(), m.LoginRateLimit*2, m.LoginRateWindow) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many refresh attempts"})
+		return
+	}
+	store, ok := m.Database.(RefreshSessionStore)
+	if !ok {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "refresh is not configured"})
+		return
+	}
+	var request struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	token := strings.TrimSpace(c.GetHeader("X-Refresh-Token"))
+	if token == "" {
+		token = strings.TrimSpace(c.PostForm("refresh_token"))
+	}
+	if token == "" && c.Request.ContentLength != 0 {
+		_ = c.ShouldBindJSON(&request)
+		token = strings.TrimSpace(request.RefreshToken)
+	}
+	if token == "" {
+		if cookie, err := c.Request.Cookie(m.RefreshCookieName); err == nil {
+			token = cookie.Value
+		}
+	}
+	if token == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "refresh token required"})
+		return
+	}
+	oldHash := hashRefreshToken(token)
+	session, err := store.FindRefreshSession(c.Request.Context(), oldHash)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token"})
+		return
+	}
+	userStore, ok := m.Database.(interface {
+		FindUserByID(context.Context, string) (User, error)
+	})
+	if !ok {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user lookup is not configured"})
+		return
+	}
+	user, err := userStore.FindUserByID(c.Request.Context(), session.UserID)
+	if err != nil || user.ID != session.UserID {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token"})
+		return
+	}
+	newRefreshToken, err := randomURLToken(32)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not refresh session"})
+		return
+	}
+	refreshExpiresAt := time.Now().Add(m.RefreshTokenTTL)
+	session, err = store.RotateRefreshToken(c.Request.Context(), oldHash, hashRefreshToken(newRefreshToken), refreshExpiresAt)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token"})
+		return
+	}
+	now := time.Now()
+	accessExpiresAt := now.Add(m.AccessTokenTTL)
+	claims := sessionClaims{
+		Subject: user.ID, Email: user.Email, Version: sessionVersion(user.PasswordHash),
+		ID: session.ID, IssuedAt: now.Unix(), ExpiresAt: accessExpiresAt.Unix(),
+	}
+	accessToken, err := signSession(claims, m.SessionKey)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not refresh session"})
+		return
+	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: m.CookieName, Value: accessToken, Path: "/", Expires: accessExpiresAt,
+		MaxAge: int(m.AccessTokenTTL.Seconds()), HttpOnly: true,
+		Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode,
+	})
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: m.RefreshCookieName, Value: newRefreshToken, Path: "/", Expires: refreshExpiresAt,
+		MaxAge: int(m.RefreshTokenTTL.Seconds()), HttpOnly: true,
+		Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode,
+	})
+	c.JSON(http.StatusOK, gin.H{
+		"access_token": accessToken, "refresh_token": newRefreshToken,
+		"token_type": "Bearer", "expires_at": accessExpiresAt.UTC(),
+		"expires_in": int(m.AccessTokenTTL.Seconds()), "refresh_expires_at": session.ExpiresAt.UTC(),
+	})
 }
 
 func (m *Module) sessionClaims(c *gin.Context) (sessionClaims, bool) {

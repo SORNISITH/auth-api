@@ -1,6 +1,14 @@
 # auth-api
 
-![auth-api](screenshot.png)
+## Configuration (env)
+
+```go
+cfg, err := authapi.ConfigFromEnv() // SESSION_KEY SESSION_MODE SESSION_TTL PUBLIC_BASE_URL ADMIN_EMAILS GOOGLE_* TELEGRAM_* ...
+cfg.Router, cfg.Database, cfg.Prefix = router, store, "/auth"
+cfg.ResetNotifier = notify.FromEnv() // SMTP_* RESET_TELEGRAM_CHAT_ID TWILIO_*
+auth := authapi.New(cfg)
+err = auth.Init()
+```
 
 ## Configuration
 
@@ -42,6 +50,8 @@ if err := auth.Init(); err != nil {
 | `SessionKey` | `[]byte` | Required, >= 32 bytes |
 | `SessionMode` | `authapi.SessionMode` | `SessionCookie` or `SessionJWT` |
 | `SessionTTL` | `time.Duration` | `24h` |
+| `AccessTokenTTL` | `time.Duration` | `15m` with refresh support; otherwise `SessionTTL` |
+| `RefreshTokenTTL` | `time.Duration` | `30d` when the database supports refresh sessions (`< 0` disables refresh) |
 | `CookieName` | `string` | `"auth_session"` |
 | `CookieSecure` | `bool` | `false` |
 | `PublicBaseURL` | `string` | Base URL for reset links and OAuth callbacks |
@@ -63,14 +73,44 @@ if err := auth.Init(); err != nil {
 | `DriverName` | `string` | Optional `database/sql` driver override |
 | `SkipAutoMigrate` | `bool` | Skip `AutoMigrate` in `Init` |
 
-## Password storage
+## Security
 
-New registrations and password resets use Argon2id with a random salt. Existing
-bcrypt hashes remain valid and are upgraded after a successful login when the
-configured store supports password updates. Passwords may be up to 1024 bytes.
+| Item | Value |
+| --- | --- |
+| Password hash | Argon2id (bcrypt upgraded on login), max 1024 bytes |
+| JWT access / refresh | `15m` / `30d`, refresh token single use |
+| Refresh | `POST /api/refresh` body `{"refresh_token":"..."}`, header `X-Refresh-Token`, or cookie |
+
+## Custom
+
+```go
+authapi.Config{
+	Routes:          authapi.Routes{LoginPage: "/signin"},
+	UI:              myFrontend,                       // implements authapi.Frontend
+	FrontendOptions: config.Style{Theme: "dark"},
+	Database:        myStore,                          // implements authapi.Store
+	Providers:       []authapi.Provider{myProvider},   // implements authapi.Provider
+	ResetNotifier:   notify.NewMulti(notify.NewSMTP(smtpCfg), myNotifier),
+}
+```
+
+### Env
+
+| Variable | Config |
+| --- | --- |
+| `SESSION_KEY` | `SessionKey` (required, >= 32) |
+| `SESSION_MODE` | `jwt` (default) / `cookie` |
+| `SESSION_TTL`, `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL` | durations |
+| `PUBLIC_BASE_URL`, `COOKIE_SECURE` | `PublicBaseURL`, `CookieSecure` |
+| `ADMIN_EMAILS`, `AUTH_DEV_RESET` | `AdminEmails`, `DevResetFallback` |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URL` | Google provider |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_REDIRECT_URL` | Telegram provider |
+| `SMTP_*`, `RESET_TELEGRAM_CHAT_ID`, `TWILIO_*`, `RESET_PHONE` | `notify.FromEnv()` |
 
 ## API
 
+- `authapi.ConfigFromEnv() (Config, error)`
+- `authapi.ProvidersFromEnv() []Provider`
 - `authapi.New(config Config) *Module`
 - `(m *Module) Init() error`
 - `(m *Module) RequireAuth() gin.HandlerFunc`
@@ -83,6 +123,7 @@ configured store supports password updates. Passwords may be up to 1024 bytes.
 - `authapi.NewTelegramProvider(TelegramConfig) *TelegramProvider`
 - `sqlstore.New(sqlstore.Config) *Store`
 - `(s *Store) AutoMigrate(ctx context.Context) error`
+- `notify.FromEnv() PasswordResetNotifier`
 - `notify.NewSMTP(SMTPConfig) *SMTP`
 - `notify.NewTelegram(TelegramConfig) *Telegram`
 - `notify.NewTwilio(TwilioConfig) *Twilio`
@@ -106,5 +147,6 @@ Under `Prefix` (default `""`):
 | `POST` | `/api/forget` | Request password reset |
 | `POST` | `/api/reset` | Confirm password reset |
 | `POST` | `/api/logout` | Revoke session and clear cookie |
+| `POST` | `/api/refresh` | Rotate refresh token and issue a new access token (JWT mode) |
 | `GET` | `/api/oauth/:provider` | Start OAuth login |
 | `GET` / `POST` | `/api/oauth/:provider/callback` | OAuth callback |

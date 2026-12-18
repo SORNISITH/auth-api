@@ -1,4 +1,15 @@
-// Package authapi provides reusable login and registration routes for Gin.
+// Package authapi:
+//
+//	cfg, err := authapi.ConfigFromEnv()
+//	cfg.Router, cfg.Database, cfg.Prefix = r, store, "/auth"
+//	auth := authapi.New(cfg)
+//	err = auth.Init()
+//	r.GET("/me", auth.RequireAuth(), h) // user, _ := authapi.CurrentUser(c)
+//
+// Routes: GET /login /register /login/admin /forget /reset /welcome
+// POST /api/login /api/admin /api/register /api/forget /api/reset /api/logout /api/refresh
+// GET /api/oauth/:provider[/callback]
+// Custom: Config{Routes, UI: Frontend, Database: Store, Providers, ResetNotifier}
 package authapi
 
 import (
@@ -43,7 +54,7 @@ type Store interface {
 type Routes struct {
 	LoginPage, LoginAdminPage, RegisterPage, ForgetPage, ResetPage, WelcomePage string
 	LoginBackend, LoginAdminBackend, RegisterBackend, ForgetBackend             string
-	ResetBackend, LogoutBackend                                                 string
+	ResetBackend, LogoutBackend, RefreshBackend                                 string
 	OAuthStart, OAuthCallback                                                   string
 }
 
@@ -59,51 +70,33 @@ type Frontend interface {
 	Mount(router gin.IRouter, config FrontendConfig) error
 }
 
-// Config controls the frontend, routes, session cookie, and database adapter.
 type Config struct {
-	Router          gin.IRouter
-	Database        Store
-	UI              Frontend
-	Prefix          string
-	Routes          Routes
-	FrontendOptions any
-	SessionKey      []byte
-	CookieName      string
-	CookieSecure    bool
-	SessionMode     SessionMode
-	SessionTTL      time.Duration
-	// PublicBaseURL is the canonical external URL used for reset links and
-	// OAuth callbacks. When empty, request links are only built for loopback
-	// hosts, which keeps a local demo working without trusting Host headers.
-	PublicBaseURL string
-	// AdminEmails lists accounts allowed to use the admin login endpoint. The
-	// admin page is refused when this is empty.
-	AdminEmails []string
-	// DevResetFallback returns the reset link and code in the HTTP response
-	// when no notifier is configured. Only works for loopback requests; never
-	// enable it outside local development.
-	DevResetFallback bool
-	// LoginRateLimit is the number of failed logins allowed per LoginRateWindow
-	// for one IP and email. Defaults to 10; a negative value disables it.
-	LoginRateLimit  int
-	LoginRateWindow time.Duration
-	// ResetTokenTTL controls how long a password reset link is valid.
-	// Defaults to one hour.
-	ResetTokenTTL time.Duration
-	// ResetNotifier delivers reset links and optional verification codes by
-	// email, Telegram, SMS, or any custom channel. When nil and no
-	// SendPasswordReset or DevResetFallback is configured, the reset request is
-	// accepted but no token is created.
-	ResetNotifier PasswordResetNotifier
-	// SendPasswordReset is the legacy link-only delivery callback. It is used
-	// only when ResetNotifier is nil.
+	Router            gin.IRouter           // required
+	Database          Store                 // required: sqlstore.New(...)
+	UI                Frontend              // default auth-ui
+	Prefix            string                // "/auth"
+	Routes            Routes                // Routes{LoginPage: "/signin"}
+	FrontendOptions   any                   // config.Style{Theme: "dark"}
+	SessionKey        []byte                // required, >= 32 bytes
+	CookieName        string                // "auth_session"
+	RefreshCookieName string                // "auth_session_refresh"
+	CookieSecure      bool                  // true on https
+	SessionMode       SessionMode           // SessionJWT | SessionCookie (default)
+	SessionTTL        time.Duration         // 24h
+	AccessTokenTTL    time.Duration         // 15m (jwt + refresh)
+	RefreshTokenTTL   time.Duration         // 30d, < 0 off
+	PublicBaseURL     string                // "https://app.com" (reset + oauth links)
+	AdminEmails       []string              // []string{"root@app.com"} -> /login/admin
+	DevResetFallback  bool                  // local only: reset link in response
+	LoginRateLimit    int                   // 10 per window, < 0 off
+	LoginRateWindow   time.Duration         // 15m
+	ResetTokenTTL     time.Duration         // 1h
+	ResetNotifier     PasswordResetNotifier // notify.FromEnv() | notify.NewSMTP(...)
+	// Deprecated: use ResetNotifier.
 	SendPasswordReset func(ctx context.Context, to, resetURL string) error
-	// Providers adds external sign-in and registration backends (Google,
-	// Telegram, or custom Provider implementations).
-	Providers []Provider
+	Providers         []Provider // authapi.ProvidersFromEnv() | NewGoogleProvider(...)
 }
 
-// Module wires auth handlers and pages to the configured router.
 type Module struct {
 	Config
 	providers  map[string]Provider
@@ -111,7 +104,6 @@ type Module struct {
 	sameOrigin gin.HandlerFunc
 }
 
-// New creates an auth module from Config.
 func New(config Config) *Module {
 	return &Module{Config: config}
 }
@@ -148,6 +140,36 @@ func (m *Module) Init() error {
 	}
 	if c.SessionTTL <= 0 {
 		c.SessionTTL = 24 * time.Hour
+	}
+	if c.SessionMode == SessionCookie {
+		c.AccessTokenTTL = c.SessionTTL
+	}
+	if c.SessionMode == SessionJWT {
+		_, refreshStore := c.Database.(RefreshSessionStore)
+		if c.RefreshTokenTTL < 0 {
+			c.RefreshTokenTTL = 0
+		} else if c.RefreshTokenTTL == 0 && refreshStore {
+			c.RefreshTokenTTL = 30 * 24 * time.Hour
+		}
+		if c.AccessTokenTTL <= 0 {
+			c.AccessTokenTTL = c.SessionTTL
+			if refreshStore && c.RefreshTokenTTL > 0 {
+				c.AccessTokenTTL = 15 * time.Minute
+			}
+		}
+		if c.RefreshTokenTTL > 0 {
+			if !refreshStore {
+				return errors.New("auth-api: refresh tokens require a RefreshSessionStore")
+			}
+			if _, ok := c.Database.(interface {
+				FindUserByID(context.Context, string) (User, error)
+			}); !ok {
+				return errors.New("auth-api: refresh tokens require a store with FindUserByID")
+			}
+			if strings.TrimSpace(c.RefreshCookieName) == "" {
+				c.RefreshCookieName = c.CookieName + "_refresh"
+			}
+		}
 	}
 	if c.ResetTokenTTL <= 0 {
 		c.ResetTokenTTL = time.Hour
@@ -207,6 +229,9 @@ func (m *Module) Init() error {
 	c.Router.POST(c.Routes.ForgetBackend, m.sameOrigin, m.forgetPassword)
 	c.Router.POST(c.Routes.ResetBackend, m.sameOrigin, m.resetPassword)
 	c.Router.POST(c.Routes.LogoutBackend, m.sameOrigin, m.logout)
+	if c.SessionMode == SessionJWT && c.RefreshTokenTTL > 0 {
+		c.Router.POST(c.Routes.RefreshBackend, m.sameOrigin, m.refresh)
+	}
 	if len(m.providers) > 0 {
 		c.Router.GET(c.Routes.OAuthStart+"/:provider", m.providerStart)
 		c.Router.GET(c.Routes.OAuthCallback+"/:provider/callback", m.providerCallback)
@@ -242,7 +267,7 @@ func (m *Module) register(c *gin.Context) {
 		message(c, http.StatusInternalServerError, "Could not create account.")
 		return
 	}
-	if _, _, err := m.setSession(c, user); err != nil {
+	if _, _, _, err := m.setSession(c, user); err != nil {
 		logDatabaseError("create session", err)
 		message(c, http.StatusInternalServerError, "Could not create account.")
 		return
@@ -288,21 +313,33 @@ func (m *Module) login(c *gin.Context) {
 				logDatabaseError("upgrade password hash", updateErr)
 			} else {
 				user.PasswordHash = upgraded
+				if sessions, ok := m.Database.(SessionStore); ok {
+					if err := sessions.DeleteUserSessions(c.Request.Context(), user.ID); err != nil {
+						logDatabaseError("revoke sessions after password hash upgrade", err)
+					}
+				}
 			}
 		}
 	}
 	m.limiter.reset(key)
-	token, expiresAt, err := m.setSession(c, user)
+	token, refreshToken, expiresAt, err := m.setSession(c, user)
 	if err != nil {
 		logDatabaseError("create session", err)
 		message(c, http.StatusInternalServerError, "Could not sign in.")
 		return
 	}
 	if wantsJSON(c) {
-		c.JSON(http.StatusOK, gin.H{
+		result := gin.H{
 			"authenticated": true, "id": user.ID, "email": user.Email,
-			"username": user.Username, "token": token, "expires_at": expiresAt.UTC(),
-		})
+			"username": user.Username, "token": token, "access_token": token,
+			"token_type": "Bearer", "expires_at": expiresAt.UTC(),
+			"expires_in": int(time.Until(expiresAt).Seconds()),
+		}
+		if refreshToken != "" {
+			result["refresh_token"] = refreshToken
+			result["refresh_expires_at"] = time.Now().Add(m.RefreshTokenTTL).UTC()
+		}
+		c.JSON(http.StatusOK, result)
 		return
 	}
 	redirect(c, m.Routes.WelcomePage)
@@ -333,6 +370,22 @@ func (m *Module) logout(c *gin.Context) {
 				logDatabaseError("delete session", err)
 			}
 		}
+	}
+	if m.RefreshTokenTTL > 0 {
+		refreshToken := strings.TrimSpace(c.GetHeader("X-Refresh-Token"))
+		if refreshToken == "" {
+			if cookie, err := c.Request.Cookie(m.RefreshCookieName); err == nil {
+				refreshToken = cookie.Value
+			}
+		}
+		if refreshToken != "" {
+			if store, ok := m.Database.(RefreshSessionStore); ok {
+				if err := store.RevokeRefreshToken(c.Request.Context(), hashRefreshToken(refreshToken)); err != nil && !errors.Is(err, ErrInvalidRefreshToken) {
+					logDatabaseError("revoke refresh token", err)
+				}
+			}
+		}
+		http.SetCookie(c.Writer, &http.Cookie{Name: m.RefreshCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode})
 	}
 	http.SetCookie(c.Writer, &http.Cookie{Name: m.CookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode})
 	redirect(c, m.Routes.LoginPage)
