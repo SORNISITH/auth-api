@@ -86,6 +86,8 @@ type Config struct {
 	EnablePasskeys    bool                  // true -> sign in with fingerprint, face or security key; needs EnableAccount and PublicBaseURL
 	// OnDelete: func(ctx, user) error { return deleteUserData(ctx, user.ID) } -> before a user or an admin deletes the account
 	OnDelete func(ctx context.Context, user User) error
+	// OnLogin: func(c, user) { audit.LogUser(c, user, "login", "", nil) } -> after every sign-in and sign-up
+	OnLogin func(c *gin.Context, user User)
 	// Deprecated: use ResetNotifier.
 	SendPasswordReset func(ctx context.Context, to, resetURL string) error
 	Providers         []Provider   // authapi.ProvidersFromEnv() | NewGoogleProvider(...)
@@ -328,6 +330,7 @@ func (m *Module) createAccount(c *gin.Context, email, username string, hash []by
 		message(c, http.StatusInternalServerError, "Could not create account.")
 		return
 	}
+	m.loggedIn(c, user)
 	redirect(c, m.Routes.WelcomePage)
 }
 
@@ -399,6 +402,7 @@ func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 		message(c, http.StatusInternalServerError, "Could not sign in.")
 		return
 	}
+	m.loggedIn(c, user)
 	if wantsJSON(c) {
 		result := gin.H{
 			"authenticated": true, "id": user.ID, "email": user.Email,
@@ -414,6 +418,13 @@ func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 		return
 	}
 	redirect(c, m.Routes.WelcomePage)
+}
+
+// loggedIn [Private]: calls OnLogin.
+func (m *Module) loggedIn(c *gin.Context, user User) {
+	if m.OnLogin != nil {
+		m.OnLogin(c, user)
+	}
 }
 
 // isAdmin [Private]: reports whether the email is in AdminEmails.

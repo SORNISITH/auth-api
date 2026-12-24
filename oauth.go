@@ -221,6 +221,7 @@ func (m *Module) startSession(c *gin.Context, user User) {
 		message(c, http.StatusInternalServerError, "Could not complete sign-in.")
 		return
 	}
+	m.loggedIn(c, user)
 	redirect(c, m.Routes.WelcomePage)
 }
 

@@ -134,6 +134,7 @@ if err := auth.Init(); err != nil {
 | `EnableAccount` | `bool` | `false`; `true` mounts the account page |
 | `EnablePasskeys` | `bool` | `false`; needs `EnableAccount` and `PublicBaseURL` with a domain |
 | `OnDelete` | `func(ctx, User) error` | runs before a user or an admin deletes the account; an error stops it |
+| `OnLogin` | `func(*gin.Context, User)` | runs after every sign-in and sign-up |
 | `Providers` | `[]authapi.Provider` | `authapi.NewGoogleProvider`, `NewTelegramProvider` |
 | `Logger` | `*slog.Logger` | `slog.Default()` |
 
