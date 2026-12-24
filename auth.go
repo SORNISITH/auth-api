@@ -4,7 +4,7 @@
 //	err := auth.Init()
 //
 // Routes: GET /login /register /login/admin /forget /reset /welcome  POST /api/login /api/register ...
-// Custom: Config{Routes, UI: Frontend, Database: Store, Providers, ResetNotifier}
+// Custom: Config{Routes, UI: authui.New(...), Database: Store, Providers, ResetNotifier}
 package authapi
 
 import (
@@ -13,13 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/mail"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/SORNISITH/auth-ui/config"
 	"github.com/gin-gonic/gin"
 )
 
@@ -44,19 +45,10 @@ type Store interface {
 }
 
 // Routes [Public]: page and API paths.
-type Routes struct {
-	LoginPage, LoginAdminPage, RegisterPage, ForgetPage, ResetPage, WelcomePage string
-	LoginBackend, LoginAdminBackend, RegisterBackend, ForgetBackend             string
-	ResetBackend, LogoutBackend, RefreshBackend                                 string
-	OAuthStart, OAuthCallback                                                   string
-}
+type Routes = config.Routes
 
 // FrontendConfig [Public]: settings passed to a Frontend.
-type FrontendConfig struct {
-	Routes    Routes
-	Options   any
-	Providers []ProviderLink
-}
+type FrontendConfig = config.Mount
 
 // Frontend [Interface]: mounts the auth pages.
 type Frontend interface {
@@ -65,13 +57,15 @@ type Frontend interface {
 
 // Config [Public]: settings and dependencies.
 type Config struct {
-	Router            gin.IRouter           // required
-	Database          Store                 // required: sqlstore.New(...)
-	UI                Frontend              // default auth-ui
-	Prefix            string                // "/auth"
-	Routes            Routes                // Routes{LoginPage: "/signin"}
-	FrontendOptions   any                   // config.Style{Theme: "dark"}
+	Router   gin.IRouter // required
+	Database Store       // required: sqlstore.New(...)
+	UI       Frontend    // authui.New(authui.Config{Style: authui.Style{Theme: "dark"}}) (default auth-ui)
+	Prefix   string      // "/auth"
+	Routes   Routes      // Routes{LoginPage: "/signin"}
+	// Deprecated: use UI.
+	FrontendOptions   any
 	SessionKey        []byte                // required, >= 32 bytes
+	OldSessionKeys    [][]byte              // [][]byte{oldKey}: still accepted, never used to sign
 	CookieName        string                // "auth_session"
 	RefreshCookieName string                // "auth_session_refresh"
 	CookieSecure      bool                  // true on https
@@ -80,7 +74,7 @@ type Config struct {
 	AccessTokenTTL    time.Duration         // 15m (jwt + refresh)
 	RefreshTokenTTL   time.Duration         // 30d, < 0 off
 	PublicBaseURL     string                // "https://app.com" (reset + oauth links)
-	AdminEmails       []string              // []string{"root@app.com"} -> /login/admin; no sign-up, use AdminCreateUser
+	AdminEmails       []string              // []string{"root@example.com"} -> /login/admin; no sign-up, use AdminCreateUser
 	DevResetFallback  bool                  // local only: reset link in response
 	LoginRateLimit    int                   // 10 per window per email, x10 per IP, < 0 off
 	LoginRateWindow   time.Duration         // 15m
@@ -88,7 +82,8 @@ type Config struct {
 	ResetNotifier     PasswordResetNotifier // notify.FromEnv() | notify.NewSMTP(...)
 	// Deprecated: use ResetNotifier.
 	SendPasswordReset func(ctx context.Context, to, resetURL string) error
-	Providers         []Provider // authapi.ProvidersFromEnv() | NewGoogleProvider(...)
+	Providers         []Provider   // authapi.ProvidersFromEnv() | NewGoogleProvider(...)
+	Logger            *slog.Logger // slog.Default()
 }
 
 // Module [Public]: auth module.
@@ -122,8 +117,19 @@ func (m *Module) Init() error {
 	if len(c.SessionKey) < 32 {
 		return errors.New("auth-api: SessionKey must be at least 32 bytes")
 	}
+	for _, key := range c.OldSessionKeys {
+		if len(key) < 32 {
+			return errors.New("auth-api: OldSessionKeys must be at least 32 bytes each")
+		}
+	}
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
 	if c.CookieName == "" {
 		c.CookieName = "auth_session"
+	}
+	if err := (&http.Cookie{Name: c.CookieName}).Valid(); err != nil {
+		return fmt.Errorf("auth-api: CookieName %q: %w", c.CookieName, err)
 	}
 	if c.SessionMode == "" {
 		c.SessionMode = SessionCookie
@@ -204,7 +210,7 @@ func (m *Module) Init() error {
 			return errors.New("auth-api: Database must implement ExternalIdentityStore when Providers are configured")
 		}
 	}
-	c.Routes = prefixRoutes(c.Prefix, defaultRoutes(c.Routes))
+	c.Routes = prefixRoutes(c.Prefix, defaultRoutes(uiRoutes(c.Routes, c.UI)))
 	links := make([]ProviderLink, 0, len(c.Providers))
 	for _, provider := range c.Providers {
 		name := strings.ToLower(strings.TrimSpace(provider.Name()))
@@ -267,12 +273,12 @@ func (m *Module) register(c *gin.Context) {
 			message(c, http.StatusConflict, "An account with that email may already exist.")
 			return
 		}
-		logDatabaseError("create user", err)
+		m.logDatabaseError("create user", err)
 		message(c, http.StatusInternalServerError, "Could not create account.")
 		return
 	}
 	if _, _, _, err := m.setSession(c, user); err != nil {
-		logDatabaseError("create session", err)
+		m.logDatabaseError("create session", err)
 		message(c, http.StatusInternalServerError, "Could not create account.")
 		return
 	}
@@ -316,17 +322,17 @@ func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 	}
 	if upgrade {
 		if upgraded, hashErr := hashPassword(password); hashErr != nil {
-			log.Printf("auth-api: password hash upgrade failed for user %q: %v", user.ID, hashErr)
+			m.Logger.Error("auth-api: password hash upgrade failed", "user", user.ID, "error", hashErr)
 		} else if updater, ok := m.Database.(interface {
 			UpdatePassword(context.Context, string, []byte) error
 		}); ok {
 			if updateErr := updater.UpdatePassword(c.Request.Context(), user.ID, upgraded); updateErr != nil {
-				logDatabaseError("upgrade password hash", updateErr)
+				m.logDatabaseError("upgrade password hash", updateErr)
 			} else {
 				user.PasswordHash = upgraded
 				if sessions, ok := m.Database.(SessionStore); ok {
 					if err := sessions.DeleteUserSessions(c.Request.Context(), user.ID); err != nil {
-						logDatabaseError("revoke sessions after password hash upgrade", err)
+						m.logDatabaseError("revoke sessions after password hash upgrade", err)
 					}
 				}
 			}
@@ -335,7 +341,7 @@ func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 	m.limiter.reset(key)
 	token, refreshToken, expiresAt, err := m.setSession(c, user)
 	if err != nil {
-		logDatabaseError("create session", err)
+		m.logDatabaseError("create session", err)
 		message(c, http.StatusInternalServerError, "Could not sign in.")
 		return
 	}
@@ -371,7 +377,7 @@ func (m *Module) logout(c *gin.Context) {
 	if claims, ok := m.sessionClaims(c); ok && m.SessionMode == SessionJWT && claims.ID != "" {
 		if store, ok := m.Database.(SessionStore); ok {
 			if err := store.DeleteSession(c.Request.Context(), claims.ID); err != nil && !errors.Is(err, ErrSessionNotFound) {
-				logDatabaseError("delete session", err)
+				m.logDatabaseError("delete session", err)
 			}
 		}
 	}
@@ -385,7 +391,7 @@ func (m *Module) logout(c *gin.Context) {
 		if refreshToken != "" {
 			if store, ok := m.Database.(RefreshSessionStore); ok {
 				if err := store.RevokeRefreshToken(c.Request.Context(), hashRefreshToken(refreshToken)); err != nil && !errors.Is(err, ErrInvalidRefreshToken) {
-					logDatabaseError("revoke refresh token", err)
+					m.logDatabaseError("revoke refresh token", err)
 				}
 			}
 		}
@@ -410,8 +416,8 @@ func wantsJSON(c *gin.Context) bool {
 }
 
 // logDatabaseError [Private]: logs a failed database operation.
-func logDatabaseError(operation string, err error) {
-	log.Printf("auth-api: %s failed: %v", operation, err)
+func (m *Module) logDatabaseError(operation string, err error) {
+	m.Logger.Error("auth-api: "+operation+" failed", "error", err)
 }
 
 // normalizedEmail [Private]: trims and lowercases an email.

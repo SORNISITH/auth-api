@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"html"
-	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -60,13 +59,13 @@ func (m *Module) forgetPassword(c *gin.Context) {
 	}
 	devFallback := m.DevResetFallback && IsLocalRequest(c.Request)
 	if m.ResetNotifier == nil && m.SendPasswordReset == nil && !devFallback {
-		log.Printf("auth-api: password reset requested but no delivery method is configured")
+		m.Logger.Warn("auth-api: password reset requested but no delivery method is configured")
 		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
 		return
 	}
 	baseURL, err := m.publicBaseURL(c)
 	if err != nil {
-		log.Printf("auth-api: %v", err)
+		m.Logger.Error("auth-api: public base URL", "error", err)
 		message(c, http.StatusInternalServerError, "Password reset is not configured.")
 		return
 	}
@@ -87,7 +86,7 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		log.Printf("auth-api: create password reset failed: %v", err)
+		m.Logger.Error("auth-api: create password reset failed", "error", err)
 		message(c, http.StatusInternalServerError, "Could not create reset link.")
 		return
 	}
@@ -138,7 +137,7 @@ func (m *Module) deliverReset(ctx context.Context, store PasswordResetStore, ema
 	// Logs a panic from a custom notifier.
 	defer func() {
 		if p := recover(); p != nil {
-			log.Printf("auth-api: send password reset panicked: %v", p)
+			m.Logger.Error("auth-api: send password reset panicked", "error", p)
 		}
 	}()
 	msg, err := m.createReset(ctx, store, email, baseURL)
@@ -153,7 +152,7 @@ func (m *Module) deliverReset(ctx context.Context, store PasswordResetStore, ema
 		}
 	}
 	if err != nil {
-		log.Printf("auth-api: send password reset failed: %v", err)
+		m.Logger.Error("auth-api: send password reset failed", "error", err)
 	}
 }
 
@@ -206,20 +205,20 @@ func (m *Module) resetPassword(c *gin.Context) {
 			message(c, http.StatusBadRequest, "Reset link is invalid or expired.")
 			return
 		}
-		log.Printf("auth-api: reset password failed: %v", err)
+		m.Logger.Error("auth-api: reset password failed", "error", err)
 		message(c, http.StatusInternalServerError, "Could not reset password.")
 		return
 	}
 	if !isAtomic {
 		if err := store.UpdatePassword(ctx, user.ID, hash); err != nil {
-			log.Printf("auth-api: update password failed: %v", err)
+			m.Logger.Error("auth-api: update password failed", "error", err)
 			message(c, http.StatusInternalServerError, "Could not reset password.")
 			return
 		}
 	}
 	if sessions, ok := m.Database.(SessionStore); ok {
 		if err := sessions.DeleteUserSessions(ctx, user.ID); err != nil {
-			log.Printf("auth-api: revoke sessions after password reset failed: %v", err)
+			m.Logger.Error("auth-api: revoke sessions after password reset failed", "error", err)
 		}
 	}
 	redirect(c, m.Routes.LoginPage)

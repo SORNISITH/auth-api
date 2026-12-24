@@ -1,10 +1,10 @@
 package authapi
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/SORNISITH/auth-ui"
-	"github.com/SORNISITH/auth-ui/config"
 	"github.com/gin-gonic/gin"
 )
 
@@ -13,23 +13,29 @@ type DefaultFrontend struct{}
 
 // Mount [Public]: mounts the auth-ui pages.
 func (DefaultFrontend) Mount(router gin.IRouter, frontend FrontendConfig) error {
-	style, _ := frontend.Options.(config.Style)
-	routes := frontend.Routes
-	path := config.Path{
-		LoginPage: routes.LoginPage, LoginAdminPage: routes.LoginAdminPage,
-		RegisterPage: routes.RegisterPage, ForgetPage: routes.ForgetPage,
-		ResetPage: routes.ResetPage, WelcomePage: routes.WelcomePage, LoginBackend: routes.LoginBackend,
-		LoginAdminBackend: routes.LoginAdminBackend, RegisterBackend: routes.RegisterBackend,
-		ForgetBackend: routes.ForgetBackend,
-		ResetBackend:  routes.ResetBackend,
-		LogoutBackend: routes.LogoutBackend,
+	return authui.New(authui.Config{}).Mount(router, frontend)
+}
+
+// uiRoutes [Private]: fills empty paths with the paths set in the UI.
+func uiRoutes(routes Routes, ui Frontend) Routes {
+	source, ok := ui.(interface{ Routes() Routes })
+	if !ok {
+		return routes
 	}
-	for _, provider := range frontend.Providers {
-		path.Providers = append(path.Providers, config.Provider{
-			ID: provider.Name, Label: provider.Label, URL: provider.URL,
-		})
-	}
-	return authui.New(authui.Config{Router: router, Path: path, Style: style}).Init()
+	set := source.Routes()
+	routes.LoginPage = cmp.Or(routes.LoginPage, set.LoginPage)
+	routes.LoginAdminPage = cmp.Or(routes.LoginAdminPage, set.LoginAdminPage)
+	routes.RegisterPage = cmp.Or(routes.RegisterPage, set.RegisterPage)
+	routes.ForgetPage = cmp.Or(routes.ForgetPage, set.ForgetPage)
+	routes.ResetPage = cmp.Or(routes.ResetPage, set.ResetPage)
+	routes.WelcomePage = cmp.Or(routes.WelcomePage, set.WelcomePage)
+	routes.LoginBackend = cmp.Or(routes.LoginBackend, set.LoginBackend)
+	routes.LoginAdminBackend = cmp.Or(routes.LoginAdminBackend, set.LoginAdminBackend)
+	routes.RegisterBackend = cmp.Or(routes.RegisterBackend, set.RegisterBackend)
+	routes.ForgetBackend = cmp.Or(routes.ForgetBackend, set.ForgetBackend)
+	routes.ResetBackend = cmp.Or(routes.ResetBackend, set.ResetBackend)
+	routes.LogoutBackend = cmp.Or(routes.LogoutBackend, set.LogoutBackend)
+	return routes
 }
 
 // defaultRoutes [Private]: fills empty paths with defaults.

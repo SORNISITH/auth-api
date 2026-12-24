@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/url"
+
+	"github.com/SORNISITH/auth-ui/config"
 )
 
 // ErrIdentityNotFound [Public]: no user is linked to this provider account.
@@ -52,11 +54,7 @@ type ExternalIdentityStore interface {
 }
 
 // ProviderLink [Public]: provider button data for a Frontend.
-type ProviderLink struct {
-	Name  string
-	Label string
-	URL   string
-}
+type ProviderLink = config.ProviderLink
 
 // redirectURLProvider [Interface]: provider with a fixed callback URL.
 type redirectURLProvider interface {

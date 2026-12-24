@@ -1,4 +1,6 @@
-# auth-api
+# auth-api: Login and accounts for Go
+
+Adds sign-up, login, logout, password reset and Google or Telegram login to a Gin app. It stores users in SQLite, PostgreSQL or MySQL, keeps sessions safe, protects your routes, and comes with ready login pages from `auth-ui`.
 
 ## Configuration
 
@@ -9,6 +11,38 @@ cfg.ResetNotifier = notify.FromEnv() // SMTP_*
 auth := authapi.New(cfg)
 err = auth.Init()
 ```
+
+Change the key without signing users out:
+
+```bash
+SESSION_KEY=new-key
+OLD_SESSION_KEYS=old-key   # comma-separated
+```
+
+- Remove the old key after `SESSION_TTL` and `ACCESS_TOKEN_TTL` have passed.
+- Old key was leaked: do not list it.
+
+With your own UI settings:
+
+```go
+ui := authui.New(authui.Config{
+	Path:  authui.Path{LoginPage: "/signin"},
+	Style: authui.Style{Theme: "dark", Primary: "#0a7"},
+})
+
+auth := authapi.New(authapi.Config{
+	Router:     router,
+	Database:   store,
+	SessionKey: key,
+	UI:         ui,
+})
+err := auth.Init()
+```
+
+- `auth-api` mounts the pages: no `Router` in `authui.Config`, no `ui.Init()`.
+- Page paths in `ui` are used by `auth-api` too, with `Prefix` added.
+- Same field in `Routes` and `ui`: `Routes` wins.
+- No `UI`: default `auth-ui` pages.
 
 Explicit:
 
@@ -24,13 +58,12 @@ store := sqlstore.New(sqlstore.Config{
 })
 
 auth := authapi.New(authapi.Config{
-	Router:          router,
-	Database:        store,
-	Prefix:          "/auth",
-	SessionKey:      key,
-	SessionMode:     authapi.SessionJWT,
-	PublicBaseURL:   "http://127.0.0.1:7273",
-	FrontendOptions: config.Style{Theme: "default"},
+	Router:        router,
+	Database:      store,
+	Prefix:        "/auth",
+	SessionKey:    key,
+	SessionMode:   authapi.SessionJWT,
+	PublicBaseURL: "http://127.0.0.1:7273",
 })
 if err := auth.Init(); err != nil {
 	log.Fatal(err)
@@ -45,9 +78,10 @@ if err := auth.Init(); err != nil {
 | `Database` | `authapi.Store` | Required (`sqlstore.New(...)`) |
 | `Prefix` | `string` | Optional route prefix (e.g. `"/auth"`) |
 | `Routes` | `authapi.Routes` | Custom page and API paths |
-| `UI` | `authapi.Frontend` | Optional custom frontend (defaults to `auth-ui`) |
-| `FrontendOptions` | `any` | Passed to `Frontend.Mount` (`config.Style`) |
+| `UI` | `authapi.Frontend` | `authui.New(authui.Config{...})` or your own (default `auth-ui`) |
+| `FrontendOptions` | `any` | Deprecated: use `UI` |
 | `SessionKey` | `[]byte` | Required, >= 32 bytes |
+| `OldSessionKeys` | `[][]byte` | Old keys that still work after a key change, >= 32 bytes each |
 | `SessionMode` | `authapi.SessionMode` | `SessionCookie` or `SessionJWT` |
 | `SessionTTL` | `time.Duration` | `24h` |
 | `AccessTokenTTL` | `time.Duration` | `15m` with refresh support; otherwise `SessionTTL` |
@@ -62,6 +96,7 @@ if err := auth.Init(); err != nil {
 | `ResetTokenTTL` | `time.Duration` | `1h` |
 | `ResetNotifier` | `authapi.PasswordResetNotifier` | `notify.NewSMTP`, `NewTelegram`, `NewTwilio`, `NewMulti` |
 | `Providers` | `[]authapi.Provider` | `authapi.NewGoogleProvider`, `NewTelegramProvider` |
+| `Logger` | `*slog.Logger` | `slog.Default()` |
 
 ### `sqlstore.Config`
 
@@ -77,13 +112,35 @@ if err := auth.Init(); err != nil {
 
 ```go
 authapi.Config{
-	Routes:          authapi.Routes{LoginPage: "/signin"},
-	UI:              myFrontend,                       // implements authapi.Frontend
-	FrontendOptions: config.Style{Theme: "dark"},
-	Database:        myStore,                          // implements authapi.Store
-	Providers:       []authapi.Provider{myProvider},   // implements authapi.Provider
-	ResetNotifier:   notify.NewMulti(notify.NewSMTP(smtpCfg), myNotifier),
+	Routes:        authapi.Routes{LoginPage: "/signin"},
+	UI:            myUI,                           // implements authapi.Frontend
+	Database:      myStore,                        // implements authapi.Store
+	Providers:     []authapi.Provider{myProvider}, // implements authapi.Provider
+	ResetNotifier: notify.NewMulti(notify.NewSMTP(smtpCfg), myNotifier),
 }
+
+func (u *MyUI) Mount(router gin.IRouter, cfg authapi.FrontendConfig) error {
+	router.GET(cfg.Routes.LoginPage, u.login) // form posts to cfg.Routes.LoginBackend
+	return nil
+}
+```
+
+### Other routers
+
+- Gin is recommended: no adapter, one router.
+- Other routers: Gin is still installed and runs inside, so each request passes two routers.
+- Fiber: every request is converted; live streams (SSE) are not tested.
+
+```go
+g := gin.New() // auth-api mounts its pages here
+auth := authapi.New(authapi.Config{Router: g, Prefix: "/auth", Database: store, SessionKey: key})
+err := auth.Init()
+
+mux := http.NewServeMux() // or chi, Echo
+mux.Handle("/auth/", g)
+mux.Handle("/app/", authapi.Wrap(myHandler, auth.RequireAuth()))
+
+user, ok := authapi.UserFromContext(r.Context()) // in myHandler
 ```
 
 ### Env
@@ -109,6 +166,8 @@ authapi.Config{
 - `(m *Module) InjectUser() gin.HandlerFunc`
 - `(m *Module) CurrentUser(c *gin.Context) (User, bool)`
 - `authapi.CurrentUser(c *gin.Context) (User, bool)`
+- `authapi.Wrap(next http.Handler, middleware ...gin.HandlerFunc) http.Handler`
+- `authapi.UserFromContext(ctx context.Context) (User, bool)`
 - `(m *Module) AdminListUsers(ctx) ([]User, error)`
 - `(m *Module) AdminCreateUser(ctx, email, username, password string) (User, error)`
 - `(m *Module) AdminUpdateUser(ctx, id, email, username string) (User, error)`

@@ -31,7 +31,7 @@ func TestResetLinkSurvivesFailedSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if _, err := m.AdminCreateUser(ctx, "ann@x.com", "ann", "password1"); err != nil {
+	if _, err := m.AdminCreateUser(ctx, "ann@example.com", "ann", "password1"); err != nil {
 		t.Fatal(err)
 	}
 	post := func(path string, form url.Values) int {
@@ -41,7 +41,7 @@ func TestResetLinkSurvivesFailedSave(t *testing.T) {
 		r.ServeHTTP(w, req)
 		return w.Code
 	}
-	post("/api/forget", url.Values{"email": {"ann@x.com"}})
+	post("/api/forget", url.Values{"email": {"ann@example.com"}})
 	reset := url.Values{"token": {<-sent.code}, "password": {"password2"}}
 
 	if _, err := store.DB.Exec(`CREATE TRIGGER fail_save BEFORE UPDATE ON auth_users BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
@@ -59,7 +59,7 @@ func TestResetLinkSurvivesFailedSave(t *testing.T) {
 	if code := post("/api/reset", reset); code != 400 {
 		t.Fatalf("link used twice = %d", code)
 	}
-	if code := post("/api/login", url.Values{"email": {"ann@x.com"}, "password": {"password2"}}); code != 303 {
+	if code := post("/api/login", url.Values{"email": {"ann@example.com"}, "password": {"password2"}}); code != 303 {
 		t.Fatalf("login with new password = %d", code)
 	}
 }

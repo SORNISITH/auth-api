@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -86,7 +85,7 @@ func (m *Module) providerCallback(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		log.Printf("auth-api: provider %q callback failed: %v", name, err)
+		m.Logger.Error("auth-api: provider callback failed", "provider", name, "error", err)
 		message(c, http.StatusUnauthorized, "Could not verify sign-in. Please try again.")
 		return
 	}
@@ -112,7 +111,7 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 		return
 	}
 	if !errors.Is(err, ErrIdentityNotFound) && !errors.Is(err, ErrUserNotFound) {
-		log.Printf("auth-api: find provider identity failed: %v", err)
+		m.Logger.Error("auth-api: find provider identity failed", "error", err)
 		message(c, http.StatusInternalServerError, "Could not complete sign-in.")
 		return
 	}
@@ -124,14 +123,14 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 			// Removes a password set by an unverified sign-up.
 			if len(existing.PasswordHash) > 0 {
 				if clearErr := m.clearPassword(ctx, existing.ID); clearErr != nil {
-					log.Printf("auth-api: clear unverified password failed: %v", clearErr)
+					m.Logger.Error("auth-api: clear unverified password failed", "error", clearErr)
 					message(c, http.StatusConflict, "Could not link this sign-in method to the account.")
 					return
 				}
 				existing.PasswordHash = []byte{}
 			}
 			if linkErr := store.LinkProvider(ctx, existing.ID, external.Provider, external.Subject); linkErr != nil {
-				log.Printf("auth-api: link provider identity failed: %v", linkErr)
+				m.Logger.Error("auth-api: link provider identity failed", "error", linkErr)
 				message(c, http.StatusConflict, "Could not link this sign-in method to the account.")
 				return
 			}
@@ -139,7 +138,7 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 			return
 		}
 		if !errors.Is(findErr, ErrUserNotFound) {
-			log.Printf("auth-api: find user by email failed: %v", findErr)
+			m.Logger.Error("auth-api: find user by email failed", "error", findErr)
 			message(c, http.StatusInternalServerError, "Could not complete sign-in.")
 			return
 		}
@@ -155,7 +154,7 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 			m.startSession(c, existing)
 			return
 		}
-		log.Printf("auth-api: create external user failed: %v", err)
+		m.Logger.Error("auth-api: create external user failed", "error", err)
 		message(c, http.StatusConflict, "Could not create an account with this sign-in method.")
 		return
 	}
@@ -185,7 +184,7 @@ func (m *Module) providerCallbackURL(c *gin.Context, name string) string {
 	}
 	base, err := m.publicBaseURL(c)
 	if err != nil {
-		log.Printf("auth-api: %v", err)
+		m.Logger.Error("auth-api: public base URL", "error", err)
 		return ""
 	}
 	return base + m.Routes.OAuthCallback + "/" + name + "/callback"
@@ -194,7 +193,7 @@ func (m *Module) providerCallbackURL(c *gin.Context, name string) string {
 // startSession [Private]: creates a session and opens the welcome page.
 func (m *Module) startSession(c *gin.Context, user User) {
 	if _, _, _, err := m.setSession(c, user); err != nil {
-		logDatabaseError("create session", err)
+		m.logDatabaseError("create session", err)
 		message(c, http.StatusInternalServerError, "Could not complete sign-in.")
 		return
 	}

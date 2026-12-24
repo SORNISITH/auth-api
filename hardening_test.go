@@ -59,22 +59,22 @@ func post(h http.Handler, path string, form url.Values, header ...string) *httpt
 
 func TestAdminEmailCannotRegisterOrBeProbed(t *testing.T) {
 	m, r := newTestModule(t, newMemoryStore())
-	m.AdminEmails = []string{"Root@x.com"}
-	if w := post(r, "/auth/api/register", url.Values{"email": {"root@x.com"}, "username": {"root"}, "password": {"password1"}}); w.Code != http.StatusConflict {
+	m.AdminEmails = []string{"Root@example.com"}
+	if w := post(r, "/auth/api/register", url.Values{"email": {"root@example.com"}, "username": {"root"}, "password": {"password1"}}); w.Code != http.StatusConflict {
 		t.Fatalf("admin email registered: %d", w.Code)
 	}
-	if _, err := m.AdminCreateUser(context.Background(), "root@x.com", "root", "password1"); err != nil {
+	if _, err := m.AdminCreateUser(context.Background(), "root@example.com", "root", "password1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.AdminCreateUser(context.Background(), "ann@x.com", "ann", "password1"); err != nil {
+	if _, err := m.AdminCreateUser(context.Background(), "ann@example.com", "ann", "password1"); err != nil {
 		t.Fatal(err)
 	}
-	admin := post(r, "/auth/api/admin", url.Values{"email": {"root@x.com"}, "password": {"wrong-pass"}})
-	other := post(r, "/auth/api/admin", url.Values{"email": {"ann@x.com"}, "password": {"password1"}})
+	admin := post(r, "/auth/api/admin", url.Values{"email": {"root@example.com"}, "password": {"wrong-pass"}})
+	other := post(r, "/auth/api/admin", url.Values{"email": {"ann@example.com"}, "password": {"password1"}})
 	if admin.Code != http.StatusUnauthorized || other.Code != admin.Code || other.Body.String() != admin.Body.String() {
 		t.Fatalf("admin login differs: %d %d", admin.Code, other.Code)
 	}
-	if w := post(r, "/auth/api/admin", url.Values{"email": {"root@x.com"}, "password": {"password1"}}); w.Code != http.StatusSeeOther {
+	if w := post(r, "/auth/api/admin", url.Values{"email": {"root@example.com"}, "password": {"password1"}}); w.Code != http.StatusSeeOther {
 		t.Fatalf("admin login = %d", w.Code)
 	}
 }
@@ -84,10 +84,10 @@ func TestProviderLinkDropsUnverifiedPassword(t *testing.T) {
 	m, r := newTestModule(t, store)
 	m.providers["fake"] = emailProvider{}
 	r.GET("/cb/:provider", m.providerCallback)
-	creds := url.Values{"email": {"victim@x.com"}, "username": {"someone"}, "password": {"password1"}}
+	creds := url.Values{"email": {"victim@example.com"}, "username": {"someone"}, "password": {"password1"}}
 	post(r, "/auth/api/register", creds)
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cb/fake?email=victim@x.com", nil))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cb/fake?email=victim@example.com", nil))
 	if w.Code != http.StatusSeeOther || store.linked == "" {
 		t.Fatalf("provider sign-in = %d linked=%q", w.Code, store.linked)
 	}
@@ -114,8 +114,8 @@ func TestOriginCheckedPerRequest(t *testing.T) {
 
 func TestDevResetHiddenBehindProxyAndSameText(t *testing.T) {
 	m, r := newTestModule(t, newMemoryStore())
-	post(r, "/auth/api/register", url.Values{"email": {"known@x.com"}, "username": {"known"}, "password": {"password1"}})
-	form := url.Values{"email": {"known@x.com"}}
+	post(r, "/auth/api/register", url.Values{"email": {"known@example.com"}, "username": {"known"}, "password": {"password1"}})
+	form := url.Values{"email": {"known@example.com"}}
 	if w := post(r, "/auth/api/forget", form); !strings.Contains(w.Body.String(), "token=") {
 		t.Fatal("local dev reset link missing")
 	}
@@ -123,7 +123,7 @@ func TestDevResetHiddenBehindProxyAndSameText(t *testing.T) {
 		t.Fatal("reset link leaked to a proxied visitor")
 	}
 	m.ResetNotifier = failingNotifier{}
-	known, unknown := post(r, "/auth/api/forget", form), post(r, "/auth/api/forget", url.Values{"email": {"nobody@x.com"}})
+	known, unknown := post(r, "/auth/api/forget", form), post(r, "/auth/api/forget", url.Values{"email": {"nobody@example.com"}})
 	if known.Code != unknown.Code || known.Body.String() != unknown.Body.String() {
 		t.Fatalf("answers differ: %s / %s", known.Body, unknown.Body)
 	}
@@ -133,7 +133,7 @@ func TestLoginLimitPerIP(t *testing.T) {
 	m, r := newTestModule(t, newMemoryStore())
 	m.LoginRateLimit = 1
 	for i := 0; i < 11; i++ {
-		w := post(r, "/auth/api/login", url.Values{"email": {string(rune('a'+i)) + "@x.com"}, "password": {"password1"}})
+		w := post(r, "/auth/api/login", url.Values{"email": {string(rune('a'+i)) + "@example.com"}, "password": {"password1"}})
 		if want := map[bool]int{true: http.StatusTooManyRequests, false: http.StatusUnauthorized}[i == 10]; w.Code != want {
 			t.Fatalf("login %d = %d, want %d", i, w.Code, want)
 		}

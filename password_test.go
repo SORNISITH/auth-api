@@ -47,7 +47,7 @@ func TestGoogleRefusesUnverifiedEmail(t *testing.T) {
 			w.Write([]byte(`{"access_token":"t","token_type":"Bearer"}`))
 			return
 		}
-		w.Write([]byte(`{"id":"1","email":"a@x.com","verified_email":false}`))
+		w.Write([]byte(`{"id":"1","email":"a@example.com","verified_email":false}`))
 	}))
 	defer server.Close()
 	p := NewGoogleProvider(GoogleConfig{ClientID: "c", ClientSecret: "s", TokenURL: server.URL + "/token", UserInfoURL: server.URL, HTTPClient: server.Client()})

@@ -1,6 +1,7 @@
 package authapi
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -11,14 +12,21 @@ import (
 // ConfigFromEnv [Public]: builds Config from environment variables.
 func ConfigFromEnv() (Config, error) {
 	cfg := Config{
-		SessionKey:       []byte(env("SESSION_KEY")),
-		PublicBaseURL:    strings.TrimRight(env("PUBLIC_BASE_URL"), "/"),
-		AdminEmails:      envList("ADMIN_EMAILS"),
-		DevResetFallback: envBool("AUTH_DEV_RESET", false),
-		Providers:        ProvidersFromEnv(),
+		SessionKey:    []byte(env("SESSION_KEY")),
+		CookieName:    env("COOKIE_NAME"),
+		PublicBaseURL: strings.TrimRight(env("PUBLIC_BASE_URL"), "/"),
+		AdminEmails:   envList("ADMIN_EMAILS"),
+		Providers:     ProvidersFromEnv(),
 	}
+	var errs []error
 	if len(cfg.SessionKey) < 32 {
-		return cfg, fmt.Errorf("auth-api: SESSION_KEY must be at least 32 characters")
+		errs = append(errs, errors.New("auth-api: SESSION_KEY must be at least 32 characters"))
+	}
+	for _, key := range envList("OLD_SESSION_KEYS") {
+		if len(key) < 32 {
+			errs = append(errs, errors.New("auth-api: OLD_SESSION_KEYS must be at least 32 characters each"))
+		}
+		cfg.OldSessionKeys = append(cfg.OldSessionKeys, []byte(key))
 	}
 	switch strings.ToLower(env("SESSION_MODE")) {
 	case "", "jwt":
@@ -26,20 +34,20 @@ func ConfigFromEnv() (Config, error) {
 	case "cookie":
 		cfg.SessionMode = SessionCookie
 	default:
-		return cfg, fmt.Errorf("auth-api: SESSION_MODE must be jwt or cookie")
+		errs = append(errs, errors.New("auth-api: SESSION_MODE must be jwt or cookie"))
 	}
 	var err error
-	if cfg.SessionTTL, err = envDuration("SESSION_TTL"); err != nil {
-		return cfg, err
-	}
-	if cfg.AccessTokenTTL, err = envDuration("ACCESS_TOKEN_TTL"); err != nil {
-		return cfg, err
-	}
-	if cfg.RefreshTokenTTL, err = envDuration("REFRESH_TOKEN_TTL"); err != nil {
-		return cfg, err
-	}
-	cfg.CookieSecure = envBool("COOKIE_SECURE", strings.HasPrefix(cfg.PublicBaseURL, "https://"))
-	return cfg, nil
+	cfg.SessionTTL, err = envDuration("SESSION_TTL")
+	errs = append(errs, err)
+	cfg.AccessTokenTTL, err = envDuration("ACCESS_TOKEN_TTL")
+	errs = append(errs, err)
+	cfg.RefreshTokenTTL, err = envDuration("REFRESH_TOKEN_TTL")
+	errs = append(errs, err)
+	cfg.DevResetFallback, err = envBool("AUTH_DEV_RESET", false)
+	errs = append(errs, err)
+	cfg.CookieSecure, err = envBool("COOKIE_SECURE", strings.HasPrefix(cfg.PublicBaseURL, "https://"))
+	errs = append(errs, err)
+	return cfg, errors.Join(errs...)
 }
 
 // ProvidersFromEnv [Public]: builds the Google and Telegram providers from environment variables.
@@ -73,11 +81,16 @@ func envList(name string) []string {
 }
 
 // envBool [Private]: reads a true/false variable.
-func envBool(name string, fallback bool) bool {
-	if value, err := strconv.ParseBool(env(name)); err == nil {
-		return value
+func envBool(name string, fallback bool) (bool, error) {
+	raw := env(name)
+	if raw == "" {
+		return fallback, nil
 	}
-	return fallback
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback, fmt.Errorf("auth-api: %s must be true or false (got %q)", name, raw)
+	}
+	return value, nil
 }
 
 // envDuration [Private]: reads a duration variable.

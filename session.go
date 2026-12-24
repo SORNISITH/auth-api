@@ -236,7 +236,14 @@ func (m *Module) sessionClaims(c *gin.Context) (sessionClaims, bool) {
 		}
 		token = cookie.Value
 	}
-	return decodeSession(token, m.SessionKey)
+	claims, ok := decodeSession(token, m.SessionKey)
+	for _, key := range m.OldSessionKeys {
+		if ok {
+			break
+		}
+		claims, ok = decodeSession(token, key)
+	}
+	return claims, ok
 }
 
 // signSession [Private]: signs session data into a token.

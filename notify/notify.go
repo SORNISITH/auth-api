@@ -1,7 +1,7 @@
 // Package notify:
 //
 //	cfg.ResetNotifier = notify.FromEnv()
-//	cfg.ResetNotifier = notify.NewMulti(notify.NewSMTP(notify.SMTPConfig{Host: "smtp.x.com", Port: 587, From: "no-reply@x.com"}), myNotifier)
+//	cfg.ResetNotifier = notify.NewMulti(notify.NewSMTP(notify.SMTPConfig{Host: "smtp.example.com", Port: 587, From: "no-reply@example.com"}), myNotifier)
 package notify
 
 import (
@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/smtp"
 	"net/url"
 	"strconv"
@@ -91,12 +92,16 @@ func (s *SMTP) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetM
 	}
 	host := headerSafe(s.Config.Host)
 	from := headerSafe(s.Config.From)
+	fromHeader := from
+	if parsed, err := mail.ParseAddress(from); err == nil {
+		from, fromHeader = parsed.Address, parsed.String()
+	}
 	var auth smtp.Auth
 	if s.Config.Username != "" {
 		auth = smtp.PlainAuth("", s.Config.Username, s.Config.Password, host)
 	}
 	headers := []string{
-		"From: " + from,
+		"From: " + fromHeader,
 		"To: " + to,
 		"Subject: Reset your password",
 		"MIME-Version: 1.0",
