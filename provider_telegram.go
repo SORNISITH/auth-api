@@ -14,34 +14,39 @@ import (
 	"time"
 )
 
-// TelegramConfig configures the Telegram Login Widget provider.
+// TelegramConfig [Public]: Telegram sign-in settings.
 type TelegramConfig struct {
 	BotToken    string
 	BotUsername string
 	RedirectURL string
-	// MaxAge is how old auth_date may be. Defaults to one hour.
+	// MaxAge: time.Hour (default)
 	MaxAge time.Duration
-	// Now is an optional clock override used by tests.
+	// Now: time.Now (default)
 	Now func() time.Time
 }
 
-// TelegramProvider implements Provider, CallbackProvider, and
-// InteractiveProvider for Telegram sign-in and registration.
+// TelegramProvider [Public]: Telegram sign-in.
 type TelegramProvider struct {
 	Config TelegramConfig
 }
 
-// NewTelegramProvider creates a Telegram provider using the shared Config pattern.
+// NewTelegramProvider [Public]: creates the Telegram provider.
 func NewTelegramProvider(config TelegramConfig) *TelegramProvider {
 	return &TelegramProvider{Config: config}
 }
 
-func (p *TelegramProvider) Name() string  { return "telegram" }
+// Name [Public]: returns the provider ID.
+func (p *TelegramProvider) Name() string { return "telegram" }
+
+// Label [Public]: returns the button text.
 func (p *TelegramProvider) Label() string { return "Continue with Telegram" }
+
+// RedirectURL [Public]: returns the configured callback URL.
 func (p *TelegramProvider) RedirectURL() string {
 	return p.Config.RedirectURL
 }
 
+// Validate [Public]: checks the settings.
 func (p *TelegramProvider) Validate() error {
 	if strings.TrimSpace(p.Config.BotToken) == "" {
 		return errors.New("telegram provider: BotToken is required")
@@ -52,7 +57,7 @@ func (p *TelegramProvider) Validate() error {
 	return nil
 }
 
-// StartHTML renders the Telegram sign-in widget for callbackURL.
+// StartHTML [Public]: returns the Telegram sign-in page.
 func (p *TelegramProvider) StartHTML(callbackURL string) string {
 	bot := strings.TrimPrefix(strings.TrimSpace(p.Config.BotUsername), "@")
 	return `<!doctype html>
@@ -83,6 +88,7 @@ p{color:#687385;font-size:.9rem}
 </html>`
 }
 
+// VerifyCallback [Public]: checks the Telegram signature and returns the user identity.
 func (p *TelegramProvider) VerifyCallback(values url.Values) (ExternalUser, error) {
 	hash := strings.ToLower(strings.TrimSpace(values.Get("hash")))
 	if hash == "" {
@@ -138,7 +144,7 @@ func (p *TelegramProvider) VerifyCallback(values url.Values) (ExternalUser, erro
 	}, nil
 }
 
-// telegramDataCheckString formats signed Telegram fields in key order.
+// telegramDataCheckString [Private]: formats signed Telegram fields in key order.
 func telegramDataCheckString(values url.Values) string {
 	keys := make([]string, 0, len(values))
 	for key, vals := range values {

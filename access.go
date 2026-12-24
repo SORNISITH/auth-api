@@ -10,7 +10,7 @@ import (
 
 const userContextKey = "authapi.current_user"
 
-// Authenticator lets other modules identify users and protect routes.
+// Authenticator [Interface]: identifies users and protects routes.
 type Authenticator interface {
 	CurrentUser(c *gin.Context) (User, bool)
 	InjectUser() gin.HandlerFunc
@@ -19,7 +19,7 @@ type Authenticator interface {
 
 var _ Authenticator = (*Module)(nil)
 
-// CurrentUser resolves a valid session to its user account.
+// CurrentUser [Public]: resolves a valid session to its user account.
 func (m *Module) CurrentUser(c *gin.Context) (User, bool) {
 	if user, ok := c.Get(m); ok {
 		return user.(User), true
@@ -46,11 +46,12 @@ func (m *Module) CurrentUser(c *gin.Context) (User, bool) {
 	return user, true
 }
 
+// setContextUser [Private]: stores the user in the Gin context.
 func setContextUser(c *gin.Context, user User) {
 	c.Set(userContextKey, user)
 }
 
-// CurrentUser returns the user stored in the Gin context.
+// CurrentUser [Public]: returns the user stored in the Gin context.
 func CurrentUser(c *gin.Context) (User, bool) {
 	value, ok := c.Get(userContextKey)
 	if !ok {
@@ -60,7 +61,7 @@ func CurrentUser(c *gin.Context) (User, bool) {
 	return user, ok
 }
 
-// InjectUser adds the signed-in user to the Gin context.
+// InjectUser [Public]: adds the signed-in user to the Gin context.
 func (m *Module) InjectUser() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if user, ok := m.CurrentUser(c); ok {
@@ -70,7 +71,7 @@ func (m *Module) InjectUser() gin.HandlerFunc {
 	}
 }
 
-// RequireAuth rejects anonymous requests or redirects them to login.
+// RequireAuth [Public]: rejects anonymous requests or redirects them to login.
 func (m *Module) RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user, ok := m.CurrentUser(c)

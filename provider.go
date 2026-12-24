@@ -6,11 +6,10 @@ import (
 	"net/url"
 )
 
-// ErrIdentityNotFound is returned by ExternalIdentityStore.FindUserByProvider
-// when no account is linked to the external provider subject yet.
+// ErrIdentityNotFound [Public]: no user is linked to this provider account.
 var ErrIdentityNotFound = errors.New("identity not found")
 
-// ExternalUser is the normalized identity returned by an external provider.
+// ExternalUser [Public]: identity returned by a provider.
 type ExternalUser struct {
 	Provider  string
 	Subject   string
@@ -20,57 +19,51 @@ type ExternalUser struct {
 	AvatarURL string
 }
 
-// Provider identifies an external login or registration backend.
+// Provider [Interface]: external login provider.
 type Provider interface {
 	Name() string
 	Label() string
 }
 
-// OAuthProvider implements the authorization-code flow. AuthCodeURL returns the
-// provider consent URL and Exchange converts an authorization code into an
-// ExternalUser.
+// OAuthProvider [Interface]: provider with an authorization-code flow.
 type OAuthProvider interface {
 	Provider
 	AuthCodeURL(state, redirectURI string) string
 	Exchange(ctx context.Context, code, redirectURI string) (ExternalUser, error)
 }
 
-// CallbackProvider verifies signed callback values, such as the Telegram Login
-// Widget response, and returns the normalized identity.
+// CallbackProvider [Interface]: provider with a signed callback.
 type CallbackProvider interface {
 	Provider
 	VerifyCallback(values url.Values) (ExternalUser, error)
 }
 
-// InteractiveProvider renders a provider-specific start page. The auth module
-// serves this page at the provider start route.
+// InteractiveProvider [Interface]: provider with its own start page.
 type InteractiveProvider interface {
 	Provider
 	StartHTML(callbackURL string) string
 }
 
-// ExternalIdentityStore is the optional Store extension required when Config
-// has Providers. Identity records link a provider subject to a local user.
+// ExternalIdentityStore [Interface]: saves links between providers and users.
 type ExternalIdentityStore interface {
 	FindUserByProvider(ctx context.Context, provider, subject string) (User, error)
 	LinkProvider(ctx context.Context, userID, provider, subject string) error
 	CreateUserWithProvider(ctx context.Context, email, username, provider, subject string) (User, error)
 }
 
-// ProviderLink is the provider metadata passed to a Frontend so it can render
-// sign-in and registration buttons.
+// ProviderLink [Public]: provider button data for a Frontend.
 type ProviderLink struct {
 	Name  string
 	Label string
 	URL   string
 }
 
-// redirectURLProvider is an optional provider extension used to keep explicit
-// callback URLs configured by the application.
+// redirectURLProvider [Interface]: provider with a fixed callback URL.
 type redirectURLProvider interface {
 	RedirectURL() string
 }
 
+// providerValidator [Interface]: provider that checks its settings.
 type providerValidator interface {
 	Validate() error
 }

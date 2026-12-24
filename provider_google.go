@@ -2,19 +2,19 @@ package authapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
-	googleoauth2 "google.golang.org/api/oauth2/v2"
 )
 
-// GoogleConfig configures the Google OAuth2 provider. Endpoints and HTTPClient
-// are optional and mainly useful for tests or compatible OIDC services.
+// GoogleConfig [Public]: Google sign-in settings.
 type GoogleConfig struct {
 	ClientID     string
 	ClientSecret string
@@ -26,24 +26,28 @@ type GoogleConfig struct {
 	HTTPClient   *http.Client
 }
 
-// GoogleProvider implements Provider and OAuthProvider for Google sign-in.
-// It uses the official golang.org/x/oauth2 Google endpoint and the
-// google.golang.org/api/oauth2/v2 (google-api-go-client) userinfo service.
+// GoogleProvider [Public]: Google sign-in.
 type GoogleProvider struct {
 	Config GoogleConfig
 }
 
-// NewGoogleProvider creates a Google provider using the shared Config pattern.
+// NewGoogleProvider [Public]: creates the Google provider.
 func NewGoogleProvider(config GoogleConfig) *GoogleProvider {
 	return &GoogleProvider{Config: config}
 }
 
-func (p *GoogleProvider) Name() string  { return "google" }
+// Name [Public]: returns the provider ID.
+func (p *GoogleProvider) Name() string { return "google" }
+
+// Label [Public]: returns the button text.
 func (p *GoogleProvider) Label() string { return "Continue with Google" }
+
+// RedirectURL [Public]: returns the configured callback URL.
 func (p *GoogleProvider) RedirectURL() string {
 	return p.Config.RedirectURL
 }
 
+// Validate [Public]: checks the settings.
 func (p *GoogleProvider) Validate() error {
 	if strings.TrimSpace(p.Config.ClientID) == "" {
 		return errors.New("google provider: ClientID is required")
@@ -54,6 +58,7 @@ func (p *GoogleProvider) Validate() error {
 	return nil
 }
 
+// oauthConfig [Private]: builds the OAuth2 client config.
 func (p *GoogleProvider) oauthConfig(redirectURI string) *oauth2.Config {
 	endpoint := google.Endpoint
 	if p.Config.AuthURL != "" {
@@ -79,6 +84,7 @@ func (p *GoogleProvider) oauthConfig(redirectURI string) *oauth2.Config {
 	}
 }
 
+// AuthCodeURL [Public]: returns the Google consent page URL.
 func (p *GoogleProvider) AuthCodeURL(state, redirectURI string) string {
 	return p.oauthConfig(redirectURI).AuthCodeURL(
 		state,
@@ -87,6 +93,7 @@ func (p *GoogleProvider) AuthCodeURL(state, redirectURI string) string {
 	)
 }
 
+// Exchange [Public]: turns an authorization code into a user identity.
 func (p *GoogleProvider) Exchange(ctx context.Context, code, redirectURI string) (ExternalUser, error) {
 	if code == "" {
 		return ExternalUser{}, errors.New("google provider: missing authorization code")
@@ -101,30 +108,42 @@ func (p *GoogleProvider) Exchange(ctx context.Context, code, redirectURI string)
 	}
 
 	authClient := p.oauthConfig(redirectURI).Client(ctx, token)
-	service, err := googleoauth2.New(authClient)
-	if err != nil {
-		return ExternalUser{}, fmt.Errorf("google provider: create oauth2 service: %w", err)
-	}
+	base := "https://www.googleapis.com"
 	if p.Config.UserInfoURL != "" {
-		service.BasePath = strings.TrimRight(p.Config.UserInfoURL, "/") + "/"
+		base = strings.TrimRight(p.Config.UserInfoURL, "/")
 	}
-	info, err := service.Userinfo.V2.Me.Get().Context(ctx).Do()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/userinfo/v2/me", nil)
 	if err != nil {
 		return ExternalUser{}, fmt.Errorf("google provider: userinfo request: %w", err)
 	}
-	if info.Id == "" {
+	response, err := authClient.Do(request)
+	if err != nil {
+		return ExternalUser{}, fmt.Errorf("google provider: userinfo request: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return ExternalUser{}, fmt.Errorf("google provider: userinfo returned %s", response.Status)
+	}
+	var info struct {
+		ID            string `json:"id"`
+		Email         string `json:"email"`
+		VerifiedEmail bool   `json:"verified_email"`
+		Name          string `json:"name"`
+		Picture       string `json:"picture"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&info); err != nil {
+		return ExternalUser{}, fmt.Errorf("google provider: read userinfo: %w", err)
+	}
+	if info.ID == "" {
 		return ExternalUser{}, errors.New("google provider: userinfo has no subject")
 	}
-	if normalizedEmail(info.Email) == "" {
-		return ExternalUser{}, errors.New("google provider: verified email is required")
-	}
-	if info.VerifiedEmail == nil || !*info.VerifiedEmail {
+	if normalizedEmail(info.Email) == "" || !info.VerifiedEmail {
 		return ExternalUser{}, errors.New("google provider: verified email is required")
 	}
 	username := strings.Split(info.Email, "@")[0]
 	return ExternalUser{
 		Provider:  p.Name(),
-		Subject:   info.Id,
+		Subject:   info.ID,
 		Email:     normalizedEmail(info.Email),
 		Username:  username,
 		Name:      info.Name,
@@ -132,6 +151,7 @@ func (p *GoogleProvider) Exchange(ctx context.Context, code, redirectURI string)
 	}, nil
 }
 
+// httpClient [Private]: returns the HTTP client to use.
 func (p *GoogleProvider) httpClient() *http.Client {
 	if p.Config.HTTPClient != nil {
 		return p.Config.HTTPClient

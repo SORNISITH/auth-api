@@ -1,14 +1,9 @@
 // Package authapi:
 //
-//	cfg, err := authapi.ConfigFromEnv()
-//	cfg.Router, cfg.Database, cfg.Prefix = r, store, "/auth"
-//	auth := authapi.New(cfg)
-//	err = auth.Init()
-//	r.GET("/me", auth.RequireAuth(), h) // user, _ := authapi.CurrentUser(c)
+//	auth := authapi.New(authapi.Config{Router: r, Database: store, SessionKey: key, Prefix: "/auth"})
+//	err := auth.Init()
 //
-// Routes: GET /login /register /login/admin /forget /reset /welcome
-// POST /api/login /api/admin /api/register /api/forget /api/reset /api/logout /api/refresh
-// GET /api/oauth/:provider[/callback]
+// Routes: GET /login /register /login/admin /forget /reset /welcome  POST /api/login /api/register ...
 // Custom: Config{Routes, UI: Frontend, Database: Store, Providers, ResetNotifier}
 package authapi
 
@@ -22,6 +17,7 @@ import (
 	"net/http"
 	"net/mail"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -29,12 +25,11 @@ import (
 
 var (
 	ErrUserNotFound = errors.New("user not found")
-	// ErrEmailExists is returned by Store.CreateUser when the email is taken.
+	// ErrEmailExists [Public]: email is already used.
 	ErrEmailExists = errors.New("email already exists")
 )
 
-// User is the minimum account data the auth module needs. Store implementations
-// should keep PasswordHash private at rest and enforce uniqueness on Email.
+// User [Public]: one account.
 type User struct {
 	ID           string
 	Email        string
@@ -42,15 +37,13 @@ type User struct {
 	PasswordHash []byte
 }
 
-// Store is implemented by the application using its chosen database. CreateUser
-// must fail when the email already exists; FindUserByEmail should return
-// ErrUserNotFound when there is no matching account.
+// Store [Interface]: saves and finds accounts.
 type Store interface {
 	CreateUser(ctx context.Context, email, username string, passwordHash []byte) (User, error)
 	FindUserByEmail(ctx context.Context, email string) (User, error)
 }
 
-// Routes defines the paths the frontend should render links and forms for.
+// Routes [Public]: page and API paths.
 type Routes struct {
 	LoginPage, LoginAdminPage, RegisterPage, ForgetPage, ResetPage, WelcomePage string
 	LoginBackend, LoginAdminBackend, RegisterBackend, ForgetBackend             string
@@ -58,18 +51,19 @@ type Routes struct {
 	OAuthStart, OAuthCallback                                                   string
 }
 
-// FrontendConfig is passed to an injected frontend. Options is frontend-specific.
+// FrontendConfig [Public]: settings passed to a Frontend.
 type FrontendConfig struct {
 	Routes    Routes
 	Options   any
 	Providers []ProviderLink
 }
 
-// Frontend mounts the auth pages. Implement it to use a different UI.
+// Frontend [Interface]: mounts the auth pages.
 type Frontend interface {
 	Mount(router gin.IRouter, config FrontendConfig) error
 }
 
+// Config [Public]: settings and dependencies.
 type Config struct {
 	Router            gin.IRouter           // required
 	Database          Store                 // required: sqlstore.New(...)
@@ -97,17 +91,21 @@ type Config struct {
 	Providers         []Provider // authapi.ProvidersFromEnv() | NewGoogleProvider(...)
 }
 
+// Module [Public]: auth module.
 type Module struct {
 	Config
 	providers  map[string]Provider
 	limiter    *keyLimiter
 	sameOrigin gin.HandlerFunc
+	sending    sync.WaitGroup
 }
 
+// New [Public]: creates the module.
 func New(config Config) *Module {
 	return &Module{Config: config}
 }
 
+// Init [Public]: checks the config and mounts the routes.
 func (m *Module) Init() error {
 	c := &m.Config
 	if c.Router == nil {
@@ -240,6 +238,7 @@ func (m *Module) Init() error {
 	return nil
 }
 
+// register [Route]: POST /api/register
 func (m *Module) register(c *gin.Context) {
 	if !m.limiter.allow("register|"+c.ClientIP(), 20, time.Hour) {
 		message(c, http.StatusTooManyRequests, "Too many attempts. Try again later.")
@@ -248,11 +247,11 @@ func (m *Module) register(c *gin.Context) {
 	email := normalizedEmail(c.PostForm("email"))
 	username := strings.TrimSpace(c.PostForm("username"))
 	password := c.PostForm("password")
-	if !validEmail(email) || !validName(username) || !validPassword(password) {
+	if !validEmail(email) || strings.HasSuffix(email, externalEmailDomain) || !validName(username) || !validPassword(password) {
 		message(c, http.StatusBadRequest, "Enter a valid email, a username of 3 to 30 letters, numbers or dashes starting with a letter, and a password between 8 and 1024 bytes.")
 		return
 	}
-	// Email ownership is not verified here, so sign-up must never claim an admin email.
+	// Blocks sign-up with an admin email.
 	if m.isAdmin(email) {
 		message(c, http.StatusConflict, "An account with that email may already exist.")
 		return
@@ -280,10 +279,13 @@ func (m *Module) register(c *gin.Context) {
 	redirect(c, m.Routes.WelcomePage)
 }
 
+// login [Route]: POST /api/login
 func (m *Module) login(c *gin.Context) { m.signIn(c, false) }
 
+// adminLogin [Route]: POST /api/admin
 func (m *Module) adminLogin(c *gin.Context) { m.signIn(c, true) }
 
+// signIn [Private]: checks the password and starts a session.
 func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 	email := normalizedEmail(c.PostForm("email"))
 	password := c.PostForm("password")
@@ -298,7 +300,7 @@ func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 	if hasPasswordHash {
 		hash = user.PasswordHash
 	}
-	// Always verify so unknown emails cost the same as known ones.
+	// Checks a password for unknown emails too.
 	candidate := password
 	tooLong := len(candidate) > maxPasswordLength
 	if tooLong {
@@ -354,6 +356,7 @@ func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 	redirect(c, m.Routes.WelcomePage)
 }
 
+// isAdmin [Private]: reports whether the email is in AdminEmails.
 func (m *Module) isAdmin(email string) bool {
 	for _, admin := range m.AdminEmails {
 		if normalizedEmail(admin) == email {
@@ -363,6 +366,7 @@ func (m *Module) isAdmin(email string) bool {
 	return false
 }
 
+// logout [Route]: POST /api/logout
 func (m *Module) logout(c *gin.Context) {
 	if claims, ok := m.sessionClaims(c); ok && m.SessionMode == SessionJWT && claims.ID != "" {
 		if store, ok := m.Database.(SessionStore); ok {
@@ -391,6 +395,7 @@ func (m *Module) logout(c *gin.Context) {
 	redirect(c, m.Routes.LoginPage)
 }
 
+// validEmail [Private]: checks the email format.
 func validEmail(email string) bool {
 	if email == "" || len(email) > 320 || strings.ContainsAny(email, " \t\r\n") {
 		return false
@@ -399,26 +404,31 @@ func validEmail(email string) bool {
 	return err == nil && strings.EqualFold(address.Address, email)
 }
 
+// wantsJSON [Private]: reports whether the client accepts JSON.
 func wantsJSON(c *gin.Context) bool {
 	return strings.Contains(c.GetHeader("Accept"), "application/json")
 }
 
+// logDatabaseError [Private]: logs a failed database operation.
 func logDatabaseError(operation string, err error) {
 	log.Printf("auth-api: %s failed: %v", operation, err)
 }
 
+// normalizedEmail [Private]: trims and lowercases an email.
 func normalizedEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
+// message [Private]: writes a short HTML message.
 func message(c *gin.Context, status int, text string) {
 	c.Data(status, "text/html; charset=utf-8", []byte("<p role=\"alert\">"+html.EscapeString(text)+"</p>"))
 }
 
+// redirect [Private]: sends the browser to another page.
 func redirect(c *gin.Context, target string) {
 	c.Header("HX-Redirect", target)
 	c.Redirect(http.StatusSeeOther, target)
 }
 
-// NewSessionKey returns a cryptographically random key suitable for Config.SessionKey.
+// NewSessionKey [Public]: returns a random key for Config.SessionKey.
 func NewSessionKey() ([]byte, error) {
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {

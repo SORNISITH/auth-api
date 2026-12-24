@@ -8,14 +8,7 @@ import (
 	authapi "github.com/SORNISITH/auth-api"
 )
 
-// FromEnv:
-//
-//	cfg.ResetNotifier = notify.FromEnv() // nil when nothing is set
-//
-// Env: SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD SMTP_FROM
-//
-// Telegram / SMS: implement authapi.PasswordResetNotifier, look up the user's own chat or phone,
-// then call Telegram.SendReset / Twilio.SendReset.
+// FromEnv [Public]: builds the SMTP notifier from environment variables.
 func FromEnv() authapi.PasswordResetNotifier {
 	env := func(name string) string { return strings.TrimSpace(os.Getenv(name)) }
 	if host := env("SMTP_HOST"); host != "" {

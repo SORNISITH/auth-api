@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// Dialect [Public]: SQL database type.
 type Dialect string
 
 const (
@@ -29,16 +31,17 @@ const (
 
 var validTableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
+// Config [Public]: settings and dependencies.
 type Config struct {
 	DB              *sql.DB // shared connection; nil -> open DSN
 	Dialect         Dialect // SQLite (default) | PostgreSQL | MySQL
 	DSN             string  // "auth.db"
 	Table           string  // "auth_users"
-	DriverName      string  // "sqlite" | "postgres" | "mysql"
+	DriverName      string  // "sqlite" | "pgx" | "mysql"
 	SkipAutoMigrate bool
 }
 
-// Store is a database/sql implementation of authapi.Store.
+// Store [Public]: SQL store for auth-api.
 type Store struct {
 	DB              *sql.DB
 	Dialect         Dialect
@@ -57,7 +60,7 @@ var (
 	_ authapi.RefreshSessionStore   = (*Store)(nil)
 )
 
-// New creates a SQL store using the shared Config pattern.
+// New [Public]: creates the store.
 func New(config Config) *Store {
 	return &Store{
 		DB:              config.DB,
@@ -69,7 +72,7 @@ func New(config Config) *Store {
 	}
 }
 
-// Init opens the configured database and creates tables when migration is enabled.
+// Init [Public]: opens the database and creates the tables.
 func (s *Store) Init(ctx context.Context) error {
 	if s.Dialect == "" {
 		s.Dialect = SQLite
@@ -92,7 +95,10 @@ func (s *Store) Init(ctx context.Context) error {
 			case MySQL:
 				driverName = "mysql"
 			case PostgreSQL:
-				driverName = "postgres"
+				driverName = "pgx"
+				if slices.Contains(sql.Drivers(), "postgres") {
+					driverName = "postgres"
+				}
 			}
 		}
 		dsn := s.DSN
@@ -125,7 +131,7 @@ func (s *Store) Init(ctx context.Context) error {
 	return s.AutoMigrate(ctx)
 }
 
-// AutoMigrate creates the auth tables used by Store.
+// AutoMigrate [Public]: creates the auth tables used by Store.
 func (s *Store) AutoMigrate(ctx context.Context) error {
 	if s.DB == nil {
 		return errors.New("sqlstore: DB is required")
@@ -186,7 +192,7 @@ func (s *Store) AutoMigrate(ctx context.Context) error {
 	return err
 }
 
-// Close closes the database connection opened by Init.
+// Close [Public]: closes the database connection opened by Init.
 func (s *Store) Close() error {
 	if s.DB == nil || !s.ownsDB {
 		return nil
@@ -194,15 +200,24 @@ func (s *Store) Close() error {
 	return s.DB.Close()
 }
 
-func (s *Store) identitiesTable() string    { return s.Table + "_identities" }
-func (s *Store) resetsTable() string        { return s.Table + "_password_resets" }
-func (s *Store) sessionsTable() string      { return s.Table + "_sessions" }
+// identitiesTable [Private]: returns the identities table name.
+func (s *Store) identitiesTable() string { return s.Table + "_identities" }
+
+// resetsTable [Private]: returns the password resets table name.
+func (s *Store) resetsTable() string { return s.Table + "_password_resets" }
+
+// sessionsTable [Private]: returns the sessions table name.
+func (s *Store) sessionsTable() string { return s.Table + "_sessions" }
+
+// refreshTokensTable [Private]: returns the refresh tokens table name.
 func (s *Store) refreshTokensTable() string { return s.Table + "_refresh_tokens" }
 
+// ready [Private]: reports whether the database is open.
 func (s *Store) ready() bool {
 	return s.DB != nil && validTableName.MatchString(s.Table)
 }
 
+// CreateUser [Public]: saves a new user.
 func (s *Store) CreateUser(ctx context.Context, email, username string, passwordHash []byte) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
@@ -221,6 +236,7 @@ func (s *Store) CreateUser(ctx context.Context, email, username string, password
 	return authapi.User{ID: id, Email: email, Username: username, PasswordHash: passwordHash}, nil
 }
 
+// FindUserByEmail [Public]: returns the user with this email.
 func (s *Store) FindUserByEmail(ctx context.Context, email string) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
@@ -234,7 +250,7 @@ func (s *Store) FindUserByEmail(ctx context.Context, email string) (authapi.User
 	return user, err
 }
 
-// FindUserByID returns the user record matching id.
+// FindUserByID [Public]: returns the user with this ID.
 func (s *Store) FindUserByID(ctx context.Context, id string) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
@@ -248,7 +264,7 @@ func (s *Store) FindUserByID(ctx context.Context, id string) (authapi.User, erro
 	return user, err
 }
 
-// ListUsers returns all registered users ordered by email.
+// ListUsers [Public]: returns all registered users ordered by email.
 func (s *Store) ListUsers(ctx context.Context) ([]authapi.User, error) {
 	if !s.ready() {
 		return nil, errors.New("sqlstore: call Init before using Store")
@@ -271,7 +287,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]authapi.User, error) {
 	return users, rows.Err()
 }
 
-// FindUserByProvider returns the account linked to a provider identity.
+// FindUserByProvider [Public]: returns the account linked to a provider identity.
 func (s *Store) FindUserByProvider(ctx context.Context, provider, subject string) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
@@ -288,7 +304,7 @@ func (s *Store) FindUserByProvider(ctx context.Context, provider, subject string
 	return user, err
 }
 
-// LinkProvider links an external provider subject to an existing local user.
+// LinkProvider [Public]: links an external provider subject to an existing local user.
 func (s *Store) LinkProvider(ctx context.Context, userID, provider, subject string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -299,7 +315,7 @@ func (s *Store) LinkProvider(ctx context.Context, userID, provider, subject stri
 	return err
 }
 
-// CreateUserWithProvider creates an account and links its provider identity.
+// CreateUserWithProvider [Public]: creates an account and links its provider identity.
 func (s *Store) CreateUserWithProvider(ctx context.Context, email, username, provider, subject string) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
@@ -332,7 +348,7 @@ func (s *Store) CreateUserWithProvider(ctx context.Context, email, username, pro
 	return authapi.User{ID: id, Email: email, Username: username, PasswordHash: []byte{}}, nil
 }
 
-// CreatePasswordReset stores a hashed password reset token for a user.
+// CreatePasswordReset [Public]: stores a hashed password reset token for a user.
 func (s *Store) CreatePasswordReset(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -354,16 +370,17 @@ func (s *Store) CreatePasswordReset(ctx context.Context, userID, tokenHash strin
 	return tx.Commit()
 }
 
-// ConsumePasswordReset consumes a valid token and returns its account.
+// ConsumePasswordReset [Public]: uses up a reset token and returns its user.
 func (s *Store) ConsumePasswordReset(ctx context.Context, tokenHash string) (authapi.User, error) {
 	return s.consumeReset(ctx, tokenHash, nil)
 }
 
-// ResetPassword: store.ResetPassword(ctx, tokenHash, passwordHash) // one transaction; token survives a failed save
+// ResetPassword [Public]: uses up a reset token and saves the new password.
 func (s *Store) ResetPassword(ctx context.Context, tokenHash string, passwordHash []byte) (authapi.User, error) {
 	return s.consumeReset(ctx, tokenHash, passwordHash)
 }
 
+// consumeReset [Private]: deletes a reset token and can save a password in one transaction.
 func (s *Store) consumeReset(ctx context.Context, tokenHash string, passwordHash []byte) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
@@ -392,7 +409,7 @@ func (s *Store) consumeReset(ctx context.Context, tokenHash string, passwordHash
 		return authapi.User{}, err
 	}
 	if deleted != 1 {
-		// Another request consumed the same token first.
+		// Token already used by another request.
 		return authapi.User{}, authapi.ErrInvalidResetToken
 	}
 	expired := time.Now().Unix() >= expiresAt
@@ -419,7 +436,7 @@ func (s *Store) consumeReset(ctx context.Context, tokenHash string, passwordHash
 	return user, nil
 }
 
-// UpdatePassword replaces a user's password hash.
+// UpdatePassword [Public]: replaces a user's password hash.
 func (s *Store) UpdatePassword(ctx context.Context, userID string, passwordHash []byte) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -429,7 +446,7 @@ func (s *Store) UpdatePassword(ctx context.Context, userID string, passwordHash 
 	return err
 }
 
-// CreateSession stores a revocable session and removes expired sessions.
+// CreateSession [Public]: stores a revocable session and removes expired sessions.
 func (s *Store) CreateSession(ctx context.Context, session authapi.Session) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -455,7 +472,7 @@ func (s *Store) CreateSession(ctx context.Context, session authapi.Session) erro
 	return tx.Commit()
 }
 
-// CreateSessionWithRefresh stores a revocable session and its hashed refresh token atomically.
+// CreateSessionWithRefresh [Public]: saves a session and its refresh token hash.
 func (s *Store) CreateSessionWithRefresh(ctx context.Context, session authapi.Session, tokenHash string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -487,7 +504,7 @@ func (s *Store) CreateSessionWithRefresh(ctx context.Context, session authapi.Se
 	return tx.Commit()
 }
 
-// FindRefreshSession resolves a live refresh token to its revocable session.
+// FindRefreshSession [Public]: resolves a live refresh token to its revocable session.
 func (s *Store) FindRefreshSession(ctx context.Context, tokenHash string) (authapi.Session, error) {
 	if !s.ready() {
 		return authapi.Session{}, errors.New("sqlstore: call Init before using Store")
@@ -509,7 +526,7 @@ func (s *Store) FindRefreshSession(ctx context.Context, tokenHash string) (autha
 	return session, nil
 }
 
-// RotateRefreshToken atomically invalidates a refresh token and extends its session.
+// RotateRefreshToken [Public]: atomically invalidates a refresh token and extends its session.
 func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash string, expiresAt time.Time) (authapi.Session, error) {
 	if !s.ready() {
 		return authapi.Session{}, errors.New("sqlstore: call Init before using Store")
@@ -557,7 +574,7 @@ func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash string,
 	return session, nil
 }
 
-// RevokeRefreshToken removes the refresh token and its session.
+// RevokeRefreshToken [Public]: removes the refresh token and its session.
 func (s *Store) RevokeRefreshToken(ctx context.Context, tokenHash string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -586,7 +603,7 @@ func (s *Store) RevokeRefreshToken(ctx context.Context, tokenHash string) error 
 	return tx.Commit()
 }
 
-// FindSession returns a live session by ID.
+// FindSession [Public]: returns a live session by ID.
 func (s *Store) FindSession(ctx context.Context, id string) (authapi.Session, error) {
 	if !s.ready() {
 		return authapi.Session{}, errors.New("sqlstore: call Init before using Store")
@@ -606,7 +623,7 @@ func (s *Store) FindSession(ctx context.Context, id string) (authapi.Session, er
 	return session, nil
 }
 
-// DeleteSession revokes one session.
+// DeleteSession [Public]: revokes one session.
 func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -627,7 +644,7 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
-// DeleteUserSessions revokes every session owned by a user.
+// DeleteUserSessions [Public]: revokes every session owned by a user.
 func (s *Store) DeleteUserSessions(ctx context.Context, userID string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -648,7 +665,7 @@ func (s *Store) DeleteUserSessions(ctx context.Context, userID string) error {
 	return tx.Commit()
 }
 
-// UpdateUser: store.UpdateUser(ctx, id, "new@x.com", "newname")
+// UpdateUser [Public]: changes the email and username of a user.
 func (s *Store) UpdateUser(ctx context.Context, id, email, username string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -669,7 +686,7 @@ func (s *Store) UpdateUser(ctx context.Context, id, email, username string) erro
 	return nil
 }
 
-// DeleteUser: store.DeleteUser(ctx, id) // + identities, resets, sessions
+// DeleteUser [Public]: deletes a user with their identities, resets and sessions.
 func (s *Store) DeleteUser(ctx context.Context, id string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
@@ -699,6 +716,7 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
+// isUniqueViolation [Private]: reports whether the error is a duplicate value.
 func isUniqueViolation(err error) bool {
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "unique constraint") ||
@@ -706,8 +724,7 @@ func isUniqueViolation(err error) bool {
 		strings.Contains(message, "duplicate key")
 }
 
-// sqlitePragmas adds a busy timeout and WAL so concurrent writers wait instead
-// of immediately failing with "database is locked".
+// sqlitePragmas [Private]: adds the default SQLite settings to the DSN.
 func sqlitePragmas(dsn string) string {
 	if strings.Contains(dsn, "_pragma=busy_timeout") {
 		return dsn
@@ -719,6 +736,7 @@ func sqlitePragmas(dsn string) string {
 	return dsn + separator + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate"
 }
 
+// bind [Private]: returns the SQL placeholder for parameter n.
 func (s *Store) bind(n int) string {
 	if s.Dialect == PostgreSQL {
 		return fmt.Sprintf("$%d", n)
@@ -726,6 +744,7 @@ func (s *Store) bind(n int) string {
 	return "?"
 }
 
+// newID [Private]: returns a random ID.
 func newID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {

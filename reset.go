@@ -17,23 +17,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// ErrInvalidResetToken is returned when a password reset token is unknown,
-// already used, or expired.
+// ErrInvalidResetToken [Public]: reset token is unknown, used or expired.
 var ErrInvalidResetToken = errors.New("invalid or expired reset token")
 
-// PasswordResetStore is the optional Store extension used by the forgot and
-// reset password handlers. Add ResetPassword(ctx, tokenHash, passwordHash) (User, error)
-// to do both writes in one transaction, so a failed save keeps the token valid.
+// PasswordResetStore [Interface]: saves and uses reset tokens.
 type PasswordResetStore interface {
 	CreatePasswordReset(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
 	ConsumePasswordReset(ctx context.Context, tokenHash string) (User, error)
 	UpdatePassword(ctx context.Context, userID string, passwordHash []byte) error
 }
 
-// PasswordResetMessage is the single payload delivered by every reset channel.
-// Link is the reset page URL containing the token; Code is the same token for
-// channels where the user types a code instead of opening a link. Only the
-// SHA-256 hash of the token is stored by PasswordResetStore.
+// PasswordResetMessage [Public]: reset link and code for one user.
 type PasswordResetMessage struct {
 	UserID    string
 	Email     string
@@ -43,13 +37,12 @@ type PasswordResetMessage struct {
 	ExpiresAt time.Time
 }
 
-// PasswordResetNotifier delivers reset links and the equivalent reset code by
-// email, Telegram, SMS, or a custom channel. It runs in the background for up to
-// one minute; returned errors are logged.
+// PasswordResetNotifier [Interface]: sends the reset link and code.
 type PasswordResetNotifier interface {
 	SendPasswordReset(ctx context.Context, msg PasswordResetMessage) error
 }
 
+// forgetPassword [Route]: POST /api/forget
 func (m *Module) forgetPassword(c *gin.Context) {
 	email := normalizedEmail(c.PostForm("email"))
 	if !validEmail(email) {
@@ -78,17 +71,16 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		return
 	}
 	if m.ResetNotifier != nil || m.SendPasswordReset != nil {
-		// In the background, so response time and mail errors do not reveal accounts.
+		// Sends in the background with the same reply for every email.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), time.Minute)
-		go func() {
+		m.sending.Go(func() {
 			defer cancel()
 			m.deliverReset(ctx, store, email, baseURL)
-		}()
+		})
 		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
 		return
 	}
-	// Local development only: the response contains the token, so this path is
-	// restricted to loopback requests and an explicit DevResetFallback opt-in.
+	// Shows the reset link in the reply: local requests with DevResetFallback only.
 	msg, err := m.createReset(c.Request.Context(), store, email, baseURL)
 	if errors.Is(err, ErrUserNotFound) {
 		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
@@ -106,6 +98,22 @@ func (m *Module) forgetPassword(c *gin.Context) {
 	))
 }
 
+// Close [Public]: waits for reset messages that are still being sent.
+func (m *Module) Close(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		m.sending.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// createReset [Private]: saves a reset token and builds its message.
 func (m *Module) createReset(ctx context.Context, store PasswordResetStore, email, baseURL string) (PasswordResetMessage, error) {
 	user, err := m.Database.FindUserByEmail(ctx, email)
 	if err != nil {
@@ -125,8 +133,9 @@ func (m *Module) createReset(ctx context.Context, store PasswordResetStore, emai
 	}, nil
 }
 
+// deliverReset [Private]: creates and sends a reset message, and logs errors.
 func (m *Module) deliverReset(ctx context.Context, store PasswordResetStore, email, baseURL string) {
-	// Outside Gin's recovery: a panic in a custom notifier would stop the app.
+	// Logs a panic from a custom notifier.
 	defer func() {
 		if p := recover(); p != nil {
 			log.Printf("auth-api: send password reset panicked: %v", p)
@@ -148,6 +157,7 @@ func (m *Module) deliverReset(ctx context.Context, store PasswordResetStore, ema
 	}
 }
 
+// resetPassword [Route]: POST /api/reset
 func (m *Module) resetPassword(c *gin.Context) {
 	token := strings.TrimSpace(c.PostForm("token"))
 	if token == "" {
@@ -215,6 +225,7 @@ func (m *Module) resetPassword(c *gin.Context) {
 	redirect(c, m.Routes.LoginPage)
 }
 
+// newResetToken [Private]: returns a random reset token.
 func newResetToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -223,12 +234,13 @@ func newResetToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// hashResetToken [Private]: hashes a reset token.
 func hashResetToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 
-// publicBaseURL returns a trusted base URL for reset and callback links.
+// publicBaseURL [Private]: returns the base URL for reset and callback links.
 func (m *Module) publicBaseURL(c *gin.Context) (string, error) {
 	if base := strings.TrimRight(strings.TrimSpace(m.PublicBaseURL), "/"); base != "" {
 		return base, nil
@@ -243,6 +255,7 @@ func (m *Module) publicBaseURL(c *gin.Context) (string, error) {
 	return scheme + "://" + c.Request.Host, nil
 }
 
+// isLoopbackHost [Private]: reports whether the host is this machine.
 func isLoopbackHost(host string) bool {
 	trimmed := host
 	if withoutPort, _, err := net.SplitHostPort(host); err == nil {
@@ -255,7 +268,7 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// IsLocalRequest: authapi.IsLocalRequest(c.Request) // false when a proxy forwarded it
+// IsLocalRequest [Public]: reports whether a request comes directly from this machine.
 func IsLocalRequest(r *http.Request) bool {
 	for _, name := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Connecting-IP"} {
 		if r.Header.Get(name) != "" {

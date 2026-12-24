@@ -16,9 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// SessionMode selects how sessions are stored. The default cookie mode is a
-// stateless HMAC-signed cookie. JWT mode signs a JWT and keeps its ID in a
-// SessionStore so sessions can be listed and revoked.
+// SessionMode [Public]: cookie or JWT sessions.
 type SessionMode string
 
 const (
@@ -26,21 +24,20 @@ const (
 	SessionJWT    SessionMode = "jwt"
 )
 
-// ErrSessionNotFound is returned by SessionStore for unknown or expired IDs.
+// ErrSessionNotFound [Public]: returned by SessionStore for unknown or expired IDs.
 var ErrSessionNotFound = errors.New("session not found")
 
-// ErrInvalidRefreshToken is returned for an unknown, expired, or reused token.
+// ErrInvalidRefreshToken [Public]: returned for an unknown, expired, or reused token.
 var ErrInvalidRefreshToken = errors.New("invalid or expired refresh token")
 
-// Session is the revocable record stored by a SessionStore in JWT mode. Only
-// the random session ID is persisted; the signed token stays with the client.
+// Session [Public]: one saved session.
 type Session struct {
 	ID        string
 	UserID    string
 	ExpiresAt time.Time
 }
 
-// SessionStore is the optional database extension used by SessionJWT mode.
+// SessionStore [Interface]: saves JWT sessions.
 type SessionStore interface {
 	CreateSession(ctx context.Context, session Session) error
 	FindSession(ctx context.Context, id string) (Session, error)
@@ -48,7 +45,7 @@ type SessionStore interface {
 	DeleteUserSessions(ctx context.Context, userID string) error
 }
 
-// RefreshSessionStore stores and rotates hashed refresh tokens for JWT sessions.
+// RefreshSessionStore [Interface]: saves and rotates refresh tokens.
 type RefreshSessionStore interface {
 	CreateSessionWithRefresh(ctx context.Context, session Session, refreshTokenHash string) error
 	FindRefreshSession(ctx context.Context, tokenHash string) (Session, error)
@@ -56,6 +53,7 @@ type RefreshSessionStore interface {
 	RevokeRefreshToken(ctx context.Context, tokenHash string) error
 }
 
+// sessionClaims [Private]: data inside a session token.
 type sessionClaims struct {
 	Subject   string `json:"sub"`
 	Email     string `json:"email"`
@@ -67,6 +65,7 @@ type sessionClaims struct {
 
 const sessionJWTHeader = `{"alg":"HS256","typ":"JWT"}`
 
+// setSession [Private]: creates a session and sets its cookies.
 func (m *Module) setSession(c *gin.Context, user User) (string, string, time.Time, error) {
 	now := time.Now()
 	accessTTL := m.SessionTTL
@@ -130,11 +129,13 @@ func (m *Module) setSession(c *gin.Context, user User) (string, string, time.Tim
 	return token, refreshToken, accessExpiresAt, nil
 }
 
+// hashRefreshToken [Private]: hashes a refresh token.
 func hashRefreshToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 
+// refresh [Route]: POST /api/refresh
 func (m *Module) refresh(c *gin.Context) {
 	if !m.limiter.allow("refresh|"+c.ClientIP(), m.LoginRateLimit*2, m.LoginRateWindow) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many refresh attempts"})
@@ -222,6 +223,7 @@ func (m *Module) refresh(c *gin.Context) {
 	})
 }
 
+// sessionClaims [Private]: reads the session token from the header or cookie.
 func (m *Module) sessionClaims(c *gin.Context) (sessionClaims, bool) {
 	token := ""
 	if header := strings.TrimSpace(c.GetHeader("Authorization")); strings.HasPrefix(header, "Bearer ") {
@@ -237,6 +239,7 @@ func (m *Module) sessionClaims(c *gin.Context) (sessionClaims, bool) {
 	return decodeSession(token, m.SessionKey)
 }
 
+// signSession [Private]: signs session data into a token.
 func signSession(claims sessionClaims, key []byte) (string, error) {
 	payload, err := json.Marshal(claims)
 	if err != nil {
@@ -249,6 +252,7 @@ func signSession(claims sessionClaims, key []byte) (string, error) {
 	return unsigned + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
+// decodeSession [Private]: checks a token and returns its data.
 func decodeSession(token string, key []byte) (sessionClaims, bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -287,7 +291,7 @@ func decodeSession(token string, key []byte) (sessionClaims, bool) {
 	return claims, true
 }
 
-// SessionUser verifies a stateless token; use Module.CurrentUser for revocable sessions.
+// SessionUser [Public]: reads the user from a cookie session without the database.
 func SessionUser(c *gin.Context, cookieName string, key []byte) (id, email string, ok bool) {
 	if len(key) < 32 {
 		return "", "", false
@@ -310,13 +314,13 @@ func SessionUser(c *gin.Context, cookieName string, key []byte) (id, email strin
 	return claims.Subject, claims.Email, true
 }
 
-// sessionVersion ties sessions to the current password hash.
+// sessionVersion [Private]: returns a short hash of the password hash.
 func sessionVersion(passwordHash []byte) string {
 	sum := sha256.Sum256(passwordHash)
 	return hex.EncodeToString(sum[:8])
 }
 
-// SessionSelfTest checks that the configured key signs and verifies tokens.
+// SessionSelfTest [Public]: checks that the configured key signs and verifies tokens.
 func (m *Module) SessionSelfTest() error {
 	if len(m.SessionKey) < 32 {
 		return errors.New("auth-api: SessionKey must be at least 32 bytes")
@@ -342,6 +346,7 @@ func (m *Module) SessionSelfTest() error {
 	return nil
 }
 
+// newSessionID [Private]: returns a random session ID.
 func newSessionID() (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {

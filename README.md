@@ -1,6 +1,6 @@
 # auth-api
 
-## Configuration (env)
+## Configuration
 
 ```go
 cfg, err := authapi.ConfigFromEnv() // SESSION_KEY SESSION_MODE SESSION_TTL PUBLIC_BASE_URL ADMIN_EMAILS GOOGLE_* TELEGRAM_* ...
@@ -10,7 +10,7 @@ auth := authapi.New(cfg)
 err = auth.Init()
 ```
 
-## Configuration
+Explicit:
 
 ```go
 key, err := authapi.NewSessionKey()
@@ -70,16 +70,8 @@ if err := auth.Init(); err != nil {
 | `DB` | `*sql.DB` | Optional existing handle |
 | `Dialect` | `sqlstore.Dialect` | `SQLite`, `PostgreSQL`, `MySQL` |
 | `DSN` | `string` | Database connection string |
-| `DriverName` | `string` | Optional `database/sql` driver override |
+| `DriverName` | `string` | `sqlite`, `pgx` (or `postgres` when registered), `mysql` |
 | `SkipAutoMigrate` | `bool` | Skip `AutoMigrate` in `Init` |
-
-## Security
-
-| Item | Value |
-| --- | --- |
-| Password hash | Argon2id (bcrypt upgraded on login), max 1024 bytes |
-| JWT access / refresh | `15m` / `30d`, refresh token single use |
-| Refresh | `POST /api/refresh` body `{"refresh_token":"..."}`, header `X-Refresh-Token`, or cookie |
 
 ## Custom
 
@@ -124,6 +116,7 @@ authapi.Config{
 - `(m *Module) AdminDeleteUser(ctx, id string) error`
 - `authapi.UserAdmin` interface (used by auth-perm UI)
 - `(m *Module) SessionSelfTest() error`
+- `(m *Module) Close(ctx context.Context) error` (after `server.Shutdown`, waits for reset messages)
 - `authapi.NewSessionKey() ([]byte, error)`
 - `authapi.NewGoogleProvider(GoogleConfig) *GoogleProvider`
 - `authapi.NewTelegramProvider(TelegramConfig) *TelegramProvider`
@@ -156,3 +149,13 @@ Under `Prefix` (default `""`):
 | `POST` | `/api/refresh` | Rotate refresh token and issue a new access token (JWT mode) |
 | `GET` | `/api/oauth/:provider` | Start OAuth login |
 | `GET` / `POST` | `/api/oauth/:provider/callback` | OAuth callback |
+
+## Security
+
+| Item | Value |
+| --- | --- |
+| Password hash | Argon2id (bcrypt upgraded on login), max 1024 bytes |
+| JWT access / refresh | `15m` / `30d`, refresh token single use |
+| Fixed limits per IP | sign-up 20 per hour; reset request 50, reset 20, per `LoginRateWindow` |
+| Password checks | 4 at the same time |
+| Refresh | `POST /api/refresh` body `{"refresh_token":"..."}`, header `X-Refresh-Token`, or cookie |

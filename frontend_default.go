@@ -8,9 +8,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// DefaultFrontend mounts pages from the auth-ui module.
+// DefaultFrontend [Public]: auth pages from auth-ui.
 type DefaultFrontend struct{}
 
+// Mount [Public]: mounts the auth-ui pages.
 func (DefaultFrontend) Mount(router gin.IRouter, frontend FrontendConfig) error {
 	style, _ := frontend.Options.(config.Style)
 	routes := frontend.Routes
@@ -21,6 +22,7 @@ func (DefaultFrontend) Mount(router gin.IRouter, frontend FrontendConfig) error 
 		LoginAdminBackend: routes.LoginAdminBackend, RegisterBackend: routes.RegisterBackend,
 		ForgetBackend: routes.ForgetBackend,
 		ResetBackend:  routes.ResetBackend,
+		LogoutBackend: routes.LogoutBackend,
 	}
 	for _, provider := range frontend.Providers {
 		path.Providers = append(path.Providers, config.Provider{
@@ -30,6 +32,7 @@ func (DefaultFrontend) Mount(router gin.IRouter, frontend FrontendConfig) error 
 	return authui.New(authui.Config{Router: router, Path: path, Style: style}).Init()
 }
 
+// defaultRoutes [Private]: fills empty paths with defaults.
 func defaultRoutes(routes Routes) Routes {
 	if routes.LoginPage == "" {
 		routes.LoginPage = "/login"
@@ -79,6 +82,7 @@ func defaultRoutes(routes Routes) Routes {
 	return routes
 }
 
+// prefixRoutes [Private]: adds the prefix to every path.
 func prefixRoutes(prefix string, routes Routes) Routes {
 	prefix = "/" + strings.Trim(strings.TrimSpace(prefix), "/")
 	if prefix == "/" {

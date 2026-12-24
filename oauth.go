@@ -18,6 +18,7 @@ import (
 
 const oauthStateCookie = "auth_oauth_state"
 
+// providerStart [Route]: GET /api/oauth/:provider
 func (m *Module) providerStart(c *gin.Context) {
 	name := strings.ToLower(strings.TrimSpace(c.Param("provider")))
 	provider, ok := m.providers[name]
@@ -42,6 +43,7 @@ func (m *Module) providerStart(c *gin.Context) {
 	message(c, http.StatusBadRequest, "This provider cannot start sign-in.")
 }
 
+// providerCallback [Route]: GET POST /api/oauth/:provider/callback
 func (m *Module) providerCallback(c *gin.Context) {
 	name := strings.ToLower(strings.TrimSpace(c.Param("provider")))
 	provider, ok := m.providers[name]
@@ -96,6 +98,7 @@ func (m *Module) providerCallback(c *gin.Context) {
 	m.completeExternalAuth(c, external)
 }
 
+// completeExternalAuth [Private]: finds, links or creates the account and signs in.
 func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 	store, ok := m.Database.(ExternalIdentityStore)
 	if !ok {
@@ -118,7 +121,7 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 	if email != "" {
 		existing, findErr := m.Database.FindUserByEmail(ctx, email)
 		if findErr == nil {
-			// Sign-up does not verify emails, so whoever set this password may not own the address.
+			// Removes a password set by an unverified sign-up.
 			if len(existing.PasswordHash) > 0 {
 				if clearErr := m.clearPassword(ctx, existing.ID); clearErr != nil {
 					log.Printf("auth-api: clear unverified password failed: %v", clearErr)
@@ -147,7 +150,7 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 	username := externalUsername(external)
 	user, err = store.CreateUserWithProvider(ctx, email, username, external.Provider, external.Subject)
 	if err != nil {
-		// A concurrent callback may have created the same identity first.
+		// Uses the account created by a parallel callback.
 		if existing, findErr := store.FindUserByProvider(ctx, external.Provider, external.Subject); findErr == nil {
 			m.startSession(c, existing)
 			return
@@ -159,6 +162,7 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 	m.startSession(c, user)
 }
 
+// clearPassword [Private]: removes the password and signs the user out everywhere.
 func (m *Module) clearPassword(ctx context.Context, userID string) error {
 	store, ok := m.Database.(interface {
 		UpdatePassword(context.Context, string, []byte) error
@@ -172,6 +176,7 @@ func (m *Module) clearPassword(ctx context.Context, userID string) error {
 	return m.revokeUserSessions(ctx, userID)
 }
 
+// providerCallbackURL [Private]: returns the callback URL of a provider.
 func (m *Module) providerCallbackURL(c *gin.Context, name string) string {
 	if provider, ok := m.providers[name]; ok {
 		if configured, ok := provider.(redirectURLProvider); ok && strings.TrimSpace(configured.RedirectURL()) != "" {
@@ -186,6 +191,7 @@ func (m *Module) providerCallbackURL(c *gin.Context, name string) string {
 	return base + m.Routes.OAuthCallback + "/" + name + "/callback"
 }
 
+// startSession [Private]: creates a session and opens the welcome page.
 func (m *Module) startSession(c *gin.Context, user User) {
 	if _, _, _, err := m.setSession(c, user); err != nil {
 		logDatabaseError("create session", err)
@@ -195,6 +201,7 @@ func (m *Module) startSession(c *gin.Context, user User) {
 	redirect(c, m.Routes.WelcomePage)
 }
 
+// setOAuthState [Private]: saves the OAuth state in a cookie.
 func (m *Module) setOAuthState(c *gin.Context, provider, state string) {
 	expires := time.Now().Add(10 * time.Minute).Unix()
 	payload := provider + "\n" + state + "\n" + strconv.FormatInt(expires, 10)
@@ -207,6 +214,7 @@ func (m *Module) setOAuthState(c *gin.Context, provider, state string) {
 	})
 }
 
+// verifyOAuthState [Private]: checks the OAuth state cookie.
 func (m *Module) verifyOAuthState(c *gin.Context, provider, state string) error {
 	cookie, err := c.Request.Cookie(oauthStateCookie)
 	if err != nil {
@@ -244,6 +252,7 @@ func (m *Module) verifyOAuthState(c *gin.Context, provider, state string) error 
 	return nil
 }
 
+// clearOAuthState [Private]: deletes the OAuth state cookie.
 func (m *Module) clearOAuthState(c *gin.Context) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: oauthStateCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
@@ -251,6 +260,7 @@ func (m *Module) clearOAuthState(c *gin.Context) {
 	})
 }
 
+// randomURLToken [Private]: returns a random URL-safe token.
 func randomURLToken(size int) (string, error) {
 	b := make([]byte, size)
 	if _, err := rand.Read(b); err != nil {
@@ -259,6 +269,10 @@ func randomURLToken(size int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// externalEmailDomain [Private]: domain of emails made up for provider accounts.
+const externalEmailDomain = "@external.local"
+
+// syntheticExternalEmail [Private]: builds an email for providers that give none.
 func syntheticExternalEmail(provider, subject string) string {
 	safe := sanitizeUsernamePart(subject)
 	if safe == "" {
@@ -267,9 +281,10 @@ func syntheticExternalEmail(provider, subject string) string {
 	if len(safe) > 64 {
 		safe = safe[:64]
 	}
-	return provider + "_" + safe + "@external.local"
+	return provider + "_" + safe + externalEmailDomain
 }
 
+// externalUsername [Private]: picks a username from provider data.
 func externalUsername(external ExternalUser) string {
 	candidates := []string{external.Username}
 	if external.Email != "" {
@@ -288,6 +303,7 @@ func externalUsername(external ExternalUser) string {
 	return "user_" + randomSuffix()
 }
 
+// normalizeUsername [Private]: converts text to a valid username.
 func normalizeUsername(value string) string {
 	value = strings.TrimSpace(value)
 	var b strings.Builder
@@ -316,6 +332,7 @@ func normalizeUsername(value string) string {
 	return result
 }
 
+// sanitizeUsernamePart [Private]: keeps letters, numbers, dash and underscore.
 func sanitizeUsernamePart(value string) string {
 	var b strings.Builder
 	for _, r := range value {
@@ -326,6 +343,7 @@ func sanitizeUsernamePart(value string) string {
 	return b.String()
 }
 
+// randomSuffix [Private]: returns a short random suffix.
 func randomSuffix() string {
 	token, err := randomURLToken(4)
 	if err != nil {

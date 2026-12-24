@@ -8,16 +8,7 @@ import (
 	"time"
 )
 
-// ConfigFromEnv:
-//
-//	cfg, err := authapi.ConfigFromEnv()
-//	cfg.Router, cfg.Database = router, store
-//	cfg.Prefix = "/auth"
-//	cfg.ResetNotifier = notify.FromEnv()
-//	auth := authapi.New(cfg)
-//
-// Env: SESSION_KEY SESSION_MODE(jwt|cookie) SESSION_TTL ACCESS_TOKEN_TTL REFRESH_TOKEN_TTL
-// PUBLIC_BASE_URL COOKIE_SECURE ADMIN_EMAILS AUTH_DEV_RESET + ProvidersFromEnv vars.
+// ConfigFromEnv [Public]: builds Config from environment variables.
 func ConfigFromEnv() (Config, error) {
 	cfg := Config{
 		SessionKey:       []byte(env("SESSION_KEY")),
@@ -51,10 +42,7 @@ func ConfigFromEnv() (Config, error) {
 	return cfg, nil
 }
 
-// ProvidersFromEnv:
-//
-//	GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REDIRECT_URL
-//	TELEGRAM_BOT_TOKEN TELEGRAM_BOT_USERNAME TELEGRAM_REDIRECT_URL
+// ProvidersFromEnv [Public]: builds the Google and Telegram providers from environment variables.
 func ProvidersFromEnv() []Provider {
 	var providers []Provider
 	if id, secret := env("GOOGLE_CLIENT_ID"), env("GOOGLE_CLIENT_SECRET"); id != "" && secret != "" {
@@ -70,8 +58,10 @@ func ProvidersFromEnv() []Provider {
 	return providers
 }
 
+// env [Private]: reads one trimmed variable.
 func env(name string) string { return strings.TrimSpace(os.Getenv(name)) }
 
+// envList [Private]: reads a comma-separated variable.
 func envList(name string) []string {
 	var out []string
 	for _, item := range strings.Split(env(name), ",") {
@@ -82,6 +72,7 @@ func envList(name string) []string {
 	return out
 }
 
+// envBool [Private]: reads a true/false variable.
 func envBool(name string, fallback bool) bool {
 	if value, err := strconv.ParseBool(env(name)); err == nil {
 		return value
@@ -89,6 +80,7 @@ func envBool(name string, fallback bool) bool {
 	return fallback
 }
 
+// envDuration [Private]: reads a duration variable.
 func envDuration(name string) (time.Duration, error) {
 	raw := env(name)
 	if raw == "" {

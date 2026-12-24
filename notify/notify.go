@@ -28,7 +28,7 @@ var (
 	_ authapi.PasswordResetNotifier = (*Multi)(nil)
 )
 
-// ResetText formats the same reset link and optional code for any channel.
+// ResetText [Public]: formats the same reset link and optional code for any channel.
 func ResetText(msg authapi.PasswordResetMessage) string {
 	var text strings.Builder
 	text.WriteString("Reset your password\n\n")
@@ -47,9 +47,7 @@ func ResetText(msg authapi.PasswordResetMessage) string {
 	return text.String()
 }
 
-// SMTPConfig configures a standard SMTP submission server. Port 587 with
-// STARTTLS is the default. Third-party relays usually work with the same
-// fields, for example smtp.sendgrid.net / apikey / <api-key>.
+// SMTPConfig [Public]: SMTP server settings.
 type SMTPConfig struct {
 	Host        string
 	Port        int
@@ -57,16 +55,16 @@ type SMTPConfig struct {
 	Password    string
 	From        string
 	ImplicitTLS bool
-	// Timeout bounds dialing and the whole SMTP conversation. Defaults to 15s.
+	// Timeout: 15 * time.Second (default)
 	Timeout time.Duration
 }
 
-// SMTP delivers reset messages through net/smtp.
+// SMTP [Public]: sends reset messages by email.
 type SMTP struct {
 	Config SMTPConfig
 }
 
-// NewSMTP creates an SMTP sender with default port 587.
+// NewSMTP [Public]: creates an SMTP sender with default port 587.
 func NewSMTP(config SMTPConfig) *SMTP {
 	if config.Port == 0 {
 		config.Port = 587
@@ -74,12 +72,12 @@ func NewSMTP(config SMTPConfig) *SMTP {
 	return &SMTP{Config: config}
 }
 
-// Configured reports whether enough settings are present to send mail.
+// Configured [Public]: reports whether enough settings are present to send mail.
 func (s *SMTP) Configured() bool {
 	return s != nil && headerSafe(s.Config.Host) != "" && headerSafe(s.Config.From) != ""
 }
 
-// SendPasswordReset sends the reset link and code to the account email.
+// SendPasswordReset [Public]: sends the reset link and code to the account email.
 func (s *SMTP) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetMessage) error {
 	if !s.Configured() {
 		return errors.New("notify: SMTP_HOST and SMTP_FROM are required")
@@ -117,6 +115,7 @@ func (s *SMTP) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetM
 	return sendSTARTTLS(ctx, address, host, auth, from, to, message, timeout)
 }
 
+// sendSTARTTLS [Private]: sends mail over STARTTLS.
 func sendSTARTTLS(ctx context.Context, address, host string, auth smtp.Auth, from, to string, message []byte, timeout time.Duration) error {
 	dialer := &net.Dialer{Timeout: timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
@@ -142,6 +141,7 @@ func sendSTARTTLS(ctx context.Context, address, host string, auth smtp.Auth, fro
 	return smtpDeliver(client, auth, from, to, message)
 }
 
+// sendImplicitTLS [Private]: sends mail over a TLS connection.
 func sendImplicitTLS(ctx context.Context, address, host string, auth smtp.Auth, from, to string, message []byte, timeout time.Duration) error {
 	dialer := &net.Dialer{Timeout: timeout}
 	conn, err := tls.DialWithDialer(dialer, "tcp", address, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
@@ -157,6 +157,7 @@ func sendImplicitTLS(ctx context.Context, address, host string, auth smtp.Auth, 
 	return smtpDeliver(client, auth, from, to, message)
 }
 
+// setDeadline [Private]: limits the time of the connection.
 func setDeadline(conn net.Conn, ctx context.Context, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
@@ -165,6 +166,7 @@ func setDeadline(conn net.Conn, ctx context.Context, timeout time.Duration) {
 	_ = conn.SetDeadline(deadline)
 }
 
+// smtpDeliver [Private]: logs in and sends one message.
 func smtpDeliver(client *smtp.Client, auth smtp.Auth, from, to string, message []byte) error {
 	defer client.Close()
 	if auth != nil {
@@ -191,8 +193,7 @@ func smtpDeliver(client *smtp.Client, auth smtp.Auth, from, to string, message [
 	return client.Quit()
 }
 
-// TelegramConfig configures the Telegram Bot API sender. ChatID is the default
-// destination used when Telegram implements the reset notifier interface.
+// TelegramConfig [Public]: Telegram bot settings.
 type TelegramConfig struct {
 	BotToken string
 	ChatID   string
@@ -200,13 +201,13 @@ type TelegramConfig struct {
 	Client   *http.Client
 }
 
-// Telegram delivers reset messages to a Telegram chat ID.
+// Telegram [Public]: delivers reset messages to a Telegram chat ID.
 type Telegram struct {
 	Config TelegramConfig
 	client *http.Client
 }
 
-// NewTelegram creates a Telegram sender.
+// NewTelegram [Public]: creates a Telegram sender.
 func NewTelegram(config TelegramConfig) *Telegram {
 	if strings.TrimSpace(config.APIBase) == "" {
 		config.APIBase = "https://api.telegram.org"
@@ -218,12 +219,12 @@ func NewTelegram(config TelegramConfig) *Telegram {
 	return &Telegram{Config: config, client: client}
 }
 
-// Configured reports whether a bot token is available.
+// Configured [Public]: reports whether a bot token is available.
 func (t *Telegram) Configured() bool {
 	return t != nil && strings.TrimSpace(t.Config.BotToken) != ""
 }
 
-// SendMessage sends arbitrary text to one Telegram chat.
+// SendMessage [Public]: sends text to one Telegram chat.
 func (t *Telegram) SendMessage(ctx context.Context, chatID, text string) error {
 	if !t.Configured() {
 		return errors.New("notify: Telegram bot token is required")
@@ -244,7 +245,7 @@ func (t *Telegram) SendMessage(ctx context.Context, chatID, text string) error {
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response, err := t.client.Do(request)
 	if err != nil {
-		// Transport errors include the URL, which carries the bot token.
+		// Removes the bot token from the error.
 		return errors.New(strings.ReplaceAll(err.Error(), t.Config.BotToken, "[redacted]"))
 	}
 	defer response.Body.Close()
@@ -255,18 +256,17 @@ func (t *Telegram) SendMessage(ctx context.Context, chatID, text string) error {
 	return nil
 }
 
-// SendReset sends a formatted reset message to one Telegram chat.
+// SendReset [Public]: sends a formatted reset message to one Telegram chat.
 func (t *Telegram) SendReset(ctx context.Context, chatID string, msg authapi.PasswordResetMessage) error {
 	return t.SendMessage(ctx, chatID, ResetText(msg))
 }
 
-// SendPasswordReset sends the reset link and code to Config.ChatID.
+// SendPasswordReset [Public]: sends the reset link and code to Config.ChatID.
 func (t *Telegram) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetMessage) error {
 	return t.SendReset(ctx, t.Config.ChatID, msg)
 }
 
-// TwilioConfig configures the Twilio Messages API sender. To is the default
-// destination used when Twilio implements the reset notifier interface.
+// TwilioConfig [Public]: Twilio SMS settings.
 type TwilioConfig struct {
 	AccountSID string
 	AuthToken  string
@@ -276,13 +276,13 @@ type TwilioConfig struct {
 	Client     *http.Client
 }
 
-// Twilio delivers reset messages by SMS.
+// Twilio [Public]: delivers reset messages by SMS.
 type Twilio struct {
 	Config TwilioConfig
 	client *http.Client
 }
 
-// NewTwilio creates a Twilio SMS sender.
+// NewTwilio [Public]: creates a Twilio SMS sender.
 func NewTwilio(config TwilioConfig) *Twilio {
 	if strings.TrimSpace(config.APIBase) == "" {
 		config.APIBase = "https://api.twilio.com"
@@ -294,7 +294,7 @@ func NewTwilio(config TwilioConfig) *Twilio {
 	return &Twilio{Config: config, client: client}
 }
 
-// Configured reports whether Twilio credentials and a sender are present.
+// Configured [Public]: reports whether Twilio credentials and a sender are present.
 func (t *Twilio) Configured() bool {
 	return t != nil &&
 		strings.TrimSpace(t.Config.AccountSID) != "" &&
@@ -302,7 +302,7 @@ func (t *Twilio) Configured() bool {
 		strings.TrimSpace(t.Config.From) != ""
 }
 
-// SendSMS sends text to one phone number through Twilio.
+// SendSMS [Public]: sends text to one phone number through Twilio.
 func (t *Twilio) SendSMS(ctx context.Context, to, text string) error {
 	if !t.Configured() {
 		return errors.New("notify: Twilio AccountSID, AuthToken, and From are required")
@@ -334,27 +334,27 @@ func (t *Twilio) SendSMS(ctx context.Context, to, text string) error {
 	return nil
 }
 
-// SendReset sends a formatted reset message by SMS.
+// SendReset [Public]: sends a formatted reset message by SMS.
 func (t *Twilio) SendReset(ctx context.Context, to string, msg authapi.PasswordResetMessage) error {
 	return t.SendSMS(ctx, to, ResetText(msg))
 }
 
-// SendPasswordReset sends the reset link and code to Config.To.
+// SendPasswordReset [Public]: sends the reset link and code to Config.To.
 func (t *Twilio) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetMessage) error {
 	return t.SendReset(ctx, t.Config.To, msg)
 }
 
-// Multi delivers each reset message through every configured notifier.
+// Multi [Public]: sends each reset message through every notifier.
 type Multi struct {
 	Notifiers []authapi.PasswordResetNotifier
 }
 
-// NewMulti returns a notifier that fans out to all non-nil notifiers.
+// NewMulti [Public]: creates a notifier that uses all given notifiers.
 func NewMulti(notifiers ...authapi.PasswordResetNotifier) *Multi {
 	return &Multi{Notifiers: notifiers}
 }
 
-// SendPasswordReset sends through every configured notifier and joins failures.
+// SendPasswordReset [Public]: sends through every configured notifier and joins failures.
 func (m *Multi) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetMessage) error {
 	if m == nil || len(m.Notifiers) == 0 {
 		return errors.New("notify: no reset notifiers configured")
@@ -381,6 +381,7 @@ func (m *Multi) SendPasswordReset(ctx context.Context, msg authapi.PasswordReset
 	return errors.Join(errs...)
 }
 
+// headerSafe [Private]: removes line breaks from a mail header value.
 func headerSafe(value string) string {
 	return strings.NewReplacer("\r", "", "\n", "").Replace(strings.TrimSpace(value))
 }

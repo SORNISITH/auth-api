@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// sameOriginGuard blocks form posts from another origin.
+// sameOriginGuard [Private]: blocks form posts from another origin.
 func (m *Module) sameOriginGuard() gin.HandlerFunc {
 	baseScheme, baseHost := "http", ""
 	if m.PublicBaseURL != "" {
@@ -53,19 +53,21 @@ func (m *Module) sameOriginGuard() gin.HandlerFunc {
 	}
 }
 
+// keyLimiter [Private]: counts attempts per key in memory.
 type keyLimiter struct {
 	mu   sync.Mutex
 	hits map[string][]time.Time
 
-	longest time.Duration // longest window seen; older entries are useless to every caller
+	longest time.Duration // longest window seen
 	swept   time.Time
 }
 
+// newKeyLimiter [Private]: creates an empty limiter.
 func newKeyLimiter() *keyLimiter {
 	return &keyLimiter{hits: make(map[string][]time.Time)}
 }
 
-// allow records an attempt and reports whether the key is under its limit.
+// allow [Private]: records an attempt and reports whether it is under the limit.
 func (l *keyLimiter) allow(key string, limit int, window time.Duration) bool {
 	if l == nil || limit < 0 {
 		return true
@@ -100,6 +102,7 @@ func (l *keyLimiter) allow(key string, limit int, window time.Duration) bool {
 	return true
 }
 
+// reset [Private]: clears the attempts of a key.
 func (l *keyLimiter) reset(key string) {
 	if l == nil {
 		return

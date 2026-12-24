@@ -10,7 +10,7 @@ import (
 var ErrInvalidUser = errors.New("auth-api: valid email, username 3-30 letters, numbers or dash, password 8-1024 bytes required")
 var ErrNotSupported = errors.New("auth-api: store does not support this operation")
 
-// UserAdmin: auth-perm detects it on Config.Auth -> user management routes + UI.
+// UserAdmin [Interface]: manages user accounts.
 type UserAdmin interface {
 	AdminListUsers(ctx context.Context) ([]User, error)
 	AdminCreateUser(ctx context.Context, email, username, password string) (User, error)
@@ -21,6 +21,7 @@ type UserAdmin interface {
 
 var _ UserAdmin = (*Module)(nil)
 
+// AdminListUsers [Public]: returns all users.
 func (m *Module) AdminListUsers(ctx context.Context) ([]User, error) {
 	store, ok := m.Database.(interface {
 		ListUsers(context.Context) ([]User, error)
@@ -35,7 +36,7 @@ func (m *Module) AdminListUsers(ctx context.Context) ([]User, error) {
 	return users, err
 }
 
-// AdminCreateUser: auth.AdminCreateUser(ctx, "ann@x.com", "ann", "s3cret-pass")
+// AdminCreateUser [Public]: creates a user with a password.
 func (m *Module) AdminCreateUser(ctx context.Context, email, username, password string) (User, error) {
 	email, username = normalizedEmail(email), strings.TrimSpace(username)
 	if !validEmail(email) || !validName(username) || !validPassword(password) {
@@ -50,7 +51,7 @@ func (m *Module) AdminCreateUser(ctx context.Context, email, username, password 
 	return user, err
 }
 
-// AdminUpdateUser: auth.AdminUpdateUser(ctx, id, "new@x.com", "ann")
+// AdminUpdateUser [Public]: changes the email and username of a user.
 func (m *Module) AdminUpdateUser(ctx context.Context, id, email, username string) (User, error) {
 	email, username = normalizedEmail(email), strings.TrimSpace(username)
 	if !validEmail(email) || !validName(username) && !m.keepsName(ctx, id, username) {
@@ -68,7 +69,7 @@ func (m *Module) AdminUpdateUser(ctx context.Context, id, email, username string
 	return User{ID: id, Email: email, Username: username}, nil
 }
 
-// keepsName: Google names and older accounts may not match validName.
+// keepsName [Private]: reports whether the username is unchanged.
 func (m *Module) keepsName(ctx context.Context, id, username string) bool {
 	store, ok := m.Database.(interface {
 		FindUserByID(context.Context, string) (User, error)
@@ -80,7 +81,7 @@ func (m *Module) keepsName(ctx context.Context, id, username string) bool {
 	return err == nil && user.Username == username
 }
 
-// AdminSetPassword: auth.AdminSetPassword(ctx, id, "new-pass-123") // logs user out everywhere
+// AdminSetPassword [Public]: sets a password and signs the user out everywhere.
 func (m *Module) AdminSetPassword(ctx context.Context, id, password string) error {
 	if !validPassword(password) {
 		return ErrInvalidUser
@@ -101,7 +102,7 @@ func (m *Module) AdminSetPassword(ctx context.Context, id, password string) erro
 	return m.revokeUserSessions(ctx, id)
 }
 
-// AdminDeleteUser: auth.AdminDeleteUser(ctx, id)
+// AdminDeleteUser [Public]: deletes a user and their sessions.
 func (m *Module) AdminDeleteUser(ctx context.Context, id string) error {
 	store, ok := m.Database.(interface {
 		DeleteUser(context.Context, string) error
@@ -112,6 +113,7 @@ func (m *Module) AdminDeleteUser(ctx context.Context, id string) error {
 	return store.DeleteUser(ctx, id)
 }
 
+// revokeUserSessions [Private]: deletes all sessions of a user.
 func (m *Module) revokeUserSessions(ctx context.Context, id string) error {
 	if store, ok := m.Database.(interface {
 		DeleteUserSessions(context.Context, string) error
@@ -121,11 +123,13 @@ func (m *Module) revokeUserSessions(ctx context.Context, id string) error {
 	return nil
 }
 
-// Same rule as the auth-ui form.
+// usernamePattern [Private]: allowed username format.
 var usernamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{2,29}$`)
 
+// validName [Private]: checks the username format.
 func validName(username string) bool { return usernamePattern.MatchString(username) }
 
+// validPassword [Private]: checks the password length.
 func validPassword(password string) bool {
 	return len(password) >= 8 && len(password) <= maxPasswordLength
 }
