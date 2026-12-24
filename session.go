@@ -137,10 +137,6 @@ func hashRefreshToken(token string) string {
 
 // refresh [Route]: POST /api/refresh
 func (m *Module) refresh(c *gin.Context) {
-	if !m.limiter.allow("refresh|"+c.ClientIP(), m.LoginRateLimit*2, m.LoginRateWindow) {
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many refresh attempts"})
-		return
-	}
 	store, ok := m.Database.(RefreshSessionStore)
 	if !ok {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "refresh is not configured"})
@@ -169,6 +165,10 @@ func (m *Module) refresh(c *gin.Context) {
 	oldHash := hashRefreshToken(token)
 	session, err := store.FindRefreshSession(c.Request.Context(), oldHash)
 	if err != nil {
+		if !m.limiter.allow("refresh|"+c.ClientIP(), m.LoginRateLimit*2, m.LoginRateWindow) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many refresh attempts"})
+			return
+		}
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token"})
 		return
 	}
@@ -195,22 +195,11 @@ func (m *Module) refresh(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token"})
 		return
 	}
-	now := time.Now()
-	accessExpiresAt := now.Add(m.AccessTokenTTL)
-	claims := sessionClaims{
-		Subject: user.ID, Email: user.Email, Version: sessionVersion(user.PasswordHash),
-		ID: session.ID, IssuedAt: now.Unix(), ExpiresAt: accessExpiresAt.Unix(),
-	}
-	accessToken, err := signSession(claims, m.SessionKey)
+	accessToken, accessExpiresAt, err := m.setAccessToken(c, user, session.ID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not refresh session"})
 		return
 	}
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name: m.CookieName, Value: accessToken, Path: "/", Expires: accessExpiresAt,
-		MaxAge: int(m.AccessTokenTTL.Seconds()), HttpOnly: true,
-		Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode,
-	})
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: m.RefreshCookieName, Value: newRefreshToken, Path: "/", Expires: refreshExpiresAt,
 		MaxAge: int(m.RefreshTokenTTL.Seconds()), HttpOnly: true,
@@ -221,6 +210,60 @@ func (m *Module) refresh(c *gin.Context) {
 		"token_type": "Bearer", "expires_at": accessExpiresAt.UTC(),
 		"expires_in": int(m.AccessTokenTTL.Seconds()), "refresh_expires_at": session.ExpiresAt.UTC(),
 	})
+}
+
+// setAccessToken [Private]: sets a new access token cookie for a saved session.
+func (m *Module) setAccessToken(c *gin.Context, user User, sessionID string) (string, time.Time, error) {
+	now := time.Now()
+	expiresAt := now.Add(m.AccessTokenTTL)
+	token, err := signSession(sessionClaims{
+		Subject: user.ID, Email: user.Email, Version: sessionVersion(user.PasswordHash),
+		ID: sessionID, IssuedAt: now.Unix(), ExpiresAt: expiresAt.Unix(),
+	}, m.SessionKey)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: m.CookieName, Value: token, Path: "/", Expires: expiresAt,
+		MaxAge: int(m.AccessTokenTTL.Seconds()), HttpOnly: true,
+		Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode,
+	})
+	return token, expiresAt, nil
+}
+
+// renewSession [Private]: signs a browser in with its refresh cookie when the access token is gone.
+func (m *Module) renewSession(c *gin.Context) (User, bool) {
+	if m.SessionMode != SessionJWT || m.RefreshTokenTTL <= 0 || c.GetHeader("Authorization") != "" {
+		return User{}, false
+	}
+	cookie, err := c.Request.Cookie(m.RefreshCookieName)
+	if err != nil || cookie.Value == "" {
+		return User{}, false
+	}
+	sessions, ok := m.Database.(RefreshSessionStore)
+	if !ok {
+		return User{}, false
+	}
+	users, ok := m.Database.(interface {
+		FindUserByID(context.Context, string) (User, error)
+	})
+	if !ok {
+		return User{}, false
+	}
+	// Keeps the refresh token, so requests at the same time all work.
+	session, err := sessions.FindRefreshSession(c.Request.Context(), hashRefreshToken(cookie.Value))
+	if err != nil {
+		return User{}, false
+	}
+	user, err := users.FindUserByID(c.Request.Context(), session.UserID)
+	if err != nil || user.ID != session.UserID {
+		return User{}, false
+	}
+	if _, _, err := m.setAccessToken(c, user, session.ID); err != nil {
+		m.Logger.Error("auth-api: renew session failed", "error", err)
+		return User{}, false
+	}
+	return user, true
 }
 
 // sessionClaims [Private]: reads the session token from the header or cookie.

@@ -295,6 +295,11 @@ func (m *Module) adminLogin(c *gin.Context) { m.signIn(c, true) }
 func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 	email := normalizedEmail(c.PostForm("email"))
 	password := c.PostForm("password")
+	// Keeps long texts out of the limiter memory.
+	if len(email) > 320 {
+		message(c, http.StatusUnauthorized, "Email or password is incorrect.")
+		return
+	}
 	key := "login|" + c.ClientIP() + "|" + email
 	emailKey := "login-email|" + email
 	if !m.limiter.allow("login-ip|"+c.ClientIP(), m.LoginRateLimit*10, m.LoginRateWindow) || !m.limiter.allow(key, m.LoginRateLimit, m.LoginRateWindow) ||

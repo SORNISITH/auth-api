@@ -218,7 +218,8 @@ Under `Prefix` (default `""`):
 | Item | Value |
 | --- | --- |
 | Password hash | Argon2id (bcrypt upgraded on login), max 1024 bytes |
-| JWT access / refresh | `15m` / `30d`, refresh token single use |
+| JWT access / refresh | `15m` / `30d`, refresh token single use in `POST /api/refresh` |
+| Browser session | an expired access cookie is renewed with the refresh cookie on the next request |
 | Visitor IP | Gin trusts `X-Forwarded-For` from everyone until you call `router.SetTrustedProxies(...)` |
 | Telegram login | must start at `/api/oauth/telegram` in the same browser |
 | Fixed limits per IP | sign-up 20 per hour; reset request 50, reset 20, per `LoginRateWindow` |

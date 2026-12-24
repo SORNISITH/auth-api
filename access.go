@@ -25,9 +25,16 @@ func (m *Module) CurrentUser(c *gin.Context) (User, bool) {
 	if user, ok := c.Get(m); ok {
 		return user.(User), true
 	}
-	claims, ok := m.sessionClaims(c)
-	if !ok || m.Database == nil {
+	if m.Database == nil {
 		return User{}, false
+	}
+	claims, ok := m.sessionClaims(c)
+	if !ok {
+		user, ok := m.renewSession(c)
+		if ok {
+			c.Set(m, user)
+		}
+		return user, ok
 	}
 	if m.SessionMode == SessionJWT {
 		store, ok := m.Database.(SessionStore)
