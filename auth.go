@@ -84,7 +84,7 @@ type Config struct {
 	ConfirmNotifier   EmailConfirmNotifier  // notify.ConfirmFromEnv() -> sign-up needs a link from the email (default off)
 	EnableAccount     bool                  // true -> page to change name, email, password and to delete the account
 	EnablePasskeys    bool                  // true -> sign in with fingerprint, face or security key; needs EnableAccount and PublicBaseURL
-	// OnDelete: func(ctx, user) error { return deleteUserData(ctx, user.ID) } -> before a user deletes the account
+	// OnDelete: func(ctx, user) error { return deleteUserData(ctx, user.ID) } -> before a user or an admin deletes the account
 	OnDelete func(ctx context.Context, user User) error
 	// Deprecated: use ResetNotifier.
 	SendPasswordReset func(ctx context.Context, to, resetURL string) error

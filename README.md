@@ -133,7 +133,7 @@ if err := auth.Init(); err != nil {
 | `ConfirmNotifier` | `authapi.EmailConfirmNotifier` | off; `notify.ConfirmFromEnv()`, `notify.NewSMTP` |
 | `EnableAccount` | `bool` | `false`; `true` mounts the account page |
 | `EnablePasskeys` | `bool` | `false`; needs `EnableAccount` and `PublicBaseURL` with a domain |
-| `OnDelete` | `func(ctx, User) error` | runs before a user deletes the account; an error stops it |
+| `OnDelete` | `func(ctx, User) error` | runs before a user or an admin deletes the account; an error stops it |
 | `Providers` | `[]authapi.Provider` | `authapi.NewGoogleProvider`, `NewTelegramProvider` |
 | `Logger` | `*slog.Logger` | `slog.Default()` |
 

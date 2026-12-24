@@ -52,8 +52,17 @@ func TestUserAdmin(t *testing.T) {
 	if err := m.AdminSetPassword(ctx, u.ID, "newpassword1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.AdminDeleteUser(ctx, b.ID); err != nil {
-		t.Fatal(err)
+	deleted := ""
+	m.OnDelete = func(context.Context, authapi.User) error { return authapi.DeleteRefused("not yet") }
+	if err := m.AdminDeleteUser(ctx, b.ID); err != authapi.DeleteRefused("not yet") {
+		t.Fatalf("OnDelete did not stop it: %v", err)
+	}
+	if _, err := store.FindUserByID(ctx, b.ID); err != nil {
+		t.Fatalf("refused, but deleted: %v", err)
+	}
+	m.OnDelete = func(_ context.Context, user authapi.User) error { deleted = user.Email; return nil }
+	if err := m.AdminDeleteUser(ctx, b.ID); err != nil || deleted != "bob@example.com" {
+		t.Fatal(err, deleted)
 	}
 	if err := m.AdminDeleteUser(ctx, b.ID); !errors.Is(err, authapi.ErrUserNotFound) {
 		t.Fatalf("delete twice: %v", err)

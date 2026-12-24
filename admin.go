@@ -105,13 +105,25 @@ func (m *Module) AdminSetPassword(ctx context.Context, id, password string) erro
 	return m.revokeUserSessions(ctx, id)
 }
 
-// AdminDeleteUser [Public]: deletes a user and their sessions.
+// AdminDeleteUser [Public]: runs OnDelete, then deletes a user and their sessions.
 func (m *Module) AdminDeleteUser(ctx context.Context, id string) error {
 	store, ok := m.Database.(interface {
+		FindUserByID(context.Context, string) (User, error)
 		DeleteUser(context.Context, string) error
 	})
 	if !ok {
 		return ErrNotSupported
+	}
+	user, err := store.FindUserByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	// Finishes when the admin closes the page, so nothing is half deleted.
+	ctx = context.WithoutCancel(ctx)
+	if m.OnDelete != nil {
+		if err := m.OnDelete(ctx, user); err != nil {
+			return err
+		}
 	}
 	if err := m.forgetPasskeys(ctx, id); err != nil {
 		return err
