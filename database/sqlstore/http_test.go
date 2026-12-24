@@ -28,7 +28,7 @@ func httpModule(t *testing.T, accessTTL time.Duration) (*gin.Engine, *authapi.Mo
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	router.GET("/account", module.RequireAuth(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.GET("/private", module.RequireAuth(), func(c *gin.Context) { c.Status(http.StatusOK) })
 	return router, module
 }
 
@@ -48,19 +48,19 @@ func TestBrowserSessionIsRenewed(t *testing.T) {
 	cookies := request(router, "POST", "/api/register", "email=a@example.com&username=ann&password=password1").Result().Cookies()
 	time.Sleep(1100 * time.Millisecond)
 	for i := range 2 { // two requests with the same old cookies
-		w := request(router, "GET", "/account", "", cookies...)
+		w := request(router, "GET", "/private", "", cookies...)
 		if w.Code != http.StatusOK || len(w.Result().Cookies()) != 1 {
 			t.Fatalf("request %d after the access time = %d, cookies %v", i, w.Code, w.Result().Cookies())
 		}
-		if renewed := request(router, "GET", "/account", "", w.Result().Cookies()...); renewed.Code != http.StatusOK {
+		if renewed := request(router, "GET", "/private", "", w.Result().Cookies()...); renewed.Code != http.StatusOK {
 			t.Fatalf("new access cookie = %d", renewed.Code)
 		}
 	}
-	if w := request(router, "GET", "/account", "", cookies[0]); w.Code == http.StatusOK {
+	if w := request(router, "GET", "/private", "", cookies[0]); w.Code == http.StatusOK {
 		t.Fatal("expired access cookie works alone")
 	}
 	request(router, "POST", "/api/logout", "", cookies...)
-	if w := request(router, "GET", "/account", "", cookies...); w.Code == http.StatusOK {
+	if w := request(router, "GET", "/private", "", cookies...); w.Code == http.StatusOK {
 		t.Fatal("signed in after logout")
 	}
 }
@@ -124,7 +124,7 @@ func TestNewPasswordEndsSessions(t *testing.T) {
 	} {
 		email := strings.ToLower(name) + "@example.com"
 		cookies := request(router, "POST", "/api/register", "email="+email+"&username=ann&password=password1").Result().Cookies()
-		if w := request(router, "GET", "/account", "", cookies...); w.Code != http.StatusOK {
+		if w := request(router, "GET", "/private", "", cookies...); w.Code != http.StatusOK {
 			t.Fatalf("%s: signed in = %d", name, w.Code)
 		}
 		user, err := store.FindUserByEmail(ctx, email)
@@ -134,7 +134,7 @@ func TestNewPasswordEndsSessions(t *testing.T) {
 		if err := change(user.ID); err != nil {
 			t.Fatal(name, err)
 		}
-		if w := request(router, "GET", "/account", "", cookies[1]); w.Code == http.StatusOK {
+		if w := request(router, "GET", "/private", "", cookies[1]); w.Code == http.StatusOK {
 			t.Errorf("%s: the old refresh cookie still signs in", name)
 		}
 	}

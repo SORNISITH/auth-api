@@ -1,6 +1,6 @@
 # auth-api: Login and accounts for Go
 
-Adds sign-up, login, logout, password reset and Google or Telegram login to a Gin app. It stores users in SQLite, PostgreSQL or MySQL, keeps sessions safe, protects your routes, and comes with ready login pages from `auth-ui`.
+Adds sign-up with email check, login, logout, password reset, passkeys, an account page and Google or Telegram login to a Gin app. It stores users in SQLite, PostgreSQL or MySQL, keeps sessions safe, protects your routes, and comes with ready login pages from `auth-ui`.
 
 ## Configuration
 
@@ -14,6 +14,38 @@ cfg.ResetNotifier = notify.FromEnv() // SMTP_*
 auth := authapi.New(cfg)
 err = auth.Init()
 ```
+
+Email check at sign-up and account page, both off by default:
+
+```go
+cfg.ConfirmNotifier = notify.ConfirmFromEnv() // SMTP_*
+cfg.EnableAccount = true
+cfg.OnDelete = func(ctx context.Context, user authapi.User) error {
+	if hasOpenOrders(ctx, user.ID) {
+		return authapi.DeleteRefused("Finish your orders first.") // the user sees this text
+	}
+	return deleteUserData(ctx, user.ID)
+}
+```
+
+- The account is saved after the user opens the link and types the password again.
+- Accounts from before, Google users and users made by an admin need no link.
+- A new email in the account page needs a link too when `ConfirmNotifier` is set. Without it, and with `Providers`, the email cannot be changed.
+- The app does not start when `EnableAccount` is on and your own store has no `authapi.AccountStore` methods.
+
+Passkeys (FIDO2 / WebAuthn: fingerprint, face, screen lock or security key), off by default:
+
+```go
+cfg.EnableAccount = true // users add passkeys on the account page
+cfg.EnablePasskeys = true
+cfg.PublicBaseURL = "https://example.com" // on your computer: http://localhost:7273, not 127.0.0.1
+```
+
+- Passkeys belong to the domain: a new domain means every user adds a new passkey.
+- A password reset removes all passkeys of the user, so an old thief cannot come back.
+- At most 10 passkeys per user. The password stays as the second way in.
+- Your own store: add the `authapi.PasskeyStore` methods.
+- `SkipAutoMigrate`: run `store.AutoMigrate(ctx)` once for the new tables.
 
 Change the key without signing users out:
 
@@ -98,6 +130,10 @@ if err := auth.Init(); err != nil {
 | `LoginRateWindow` | `time.Duration` | `15m` |
 | `ResetTokenTTL` | `time.Duration` | `1h` |
 | `ResetNotifier` | `authapi.PasswordResetNotifier` | `notify.NewSMTP`, `NewTelegram`, `NewTwilio`, `NewMulti` |
+| `ConfirmNotifier` | `authapi.EmailConfirmNotifier` | off; `notify.ConfirmFromEnv()`, `notify.NewSMTP` |
+| `EnableAccount` | `bool` | `false`; `true` mounts the account page |
+| `EnablePasskeys` | `bool` | `false`; needs `EnableAccount` and `PublicBaseURL` with a domain |
+| `OnDelete` | `func(ctx, User) error` | runs before a user deletes the account; an error stops it |
 | `Providers` | `[]authapi.Provider` | `authapi.NewGoogleProvider`, `NewTelegramProvider` |
 | `Logger` | `*slog.Logger` | `slog.Default()` |
 
@@ -188,6 +224,8 @@ user, ok := authapi.UserFromContext(r.Context()) // in myHandler
 - `sqlstore.New(sqlstore.Config) *Store`
 - `(s *Store) AutoMigrate(ctx context.Context) error`
 - `notify.FromEnv() PasswordResetNotifier`
+- `notify.ConfirmFromEnv() EmailConfirmNotifier`
+- `notify.ResetText(PasswordResetMessage) string` / `ConfirmText(EmailConfirmMessage) string`
 - `notify.NewSMTP(SMTPConfig) *SMTP`
 - `notify.NewTelegram(TelegramConfig) *Telegram`
 - `notify.NewTwilio(TwilioConfig) *Twilio`
@@ -205,12 +243,21 @@ Under `Prefix` (default `""`):
 | `GET` | `/forget` | Forgot password page |
 | `GET` | `/reset` | Reset password page |
 | `GET` | `/welcome` | Signed-in welcome page |
+| `GET` | `/confirm` | Page of the email link (`ConfirmNotifier`) |
+| `GET` | `/account` | Account page (`EnableAccount`) |
 | `POST` | `/api/login` | Email/password login |
 | `POST` | `/api/admin` | Admin login |
 | `POST` | `/api/register` | Create account |
 | `POST` | `/api/forget` | Request password reset |
 | `POST` | `/api/reset` | Confirm password reset |
 | `POST` | `/api/logout` | Revoke session and clear cookie |
+| `POST` | `/api/confirm` | Finish sign-up: `token` `password`; new email: `token` (`ConfirmNotifier`) |
+| `POST` | `/api/passkey/start` `/api/passkey/finish` | Sign in with a passkey (`EnablePasskeys`) |
+| `POST` | `/api/account/passkeys/start` `/finish` `/delete` | Add: `name` `current`; remove: `id` |
+| `POST` | `/api/account/name` | Change name: `username` (`EnableAccount`) |
+| `POST` | `/api/account/email` | Change email: `email` `current` |
+| `POST` | `/api/account/password` | Change password: `current` `password` `confirm`; ends other sessions |
+| `POST` | `/api/account/delete` | Delete the account: `sure=DELETE` `current`; not for `AdminEmails` |
 | `POST` | `/api/refresh` | Rotate refresh token and issue a new access token (JWT mode) |
 | `GET` | `/api/oauth/:provider` | Start OAuth login |
 | `GET` / `POST` | `/api/oauth/:provider/callback` | OAuth callback |
@@ -225,5 +272,7 @@ Under `Prefix` (default `""`):
 | Visitor IP | Gin trusts `X-Forwarded-For` from everyone until you call `router.SetTrustedProxies(...)` |
 | Telegram login | must start at `/api/oauth/telegram` in the same browser |
 | Fixed limits per IP | sign-up 20 per hour; reset request 50, reset 20, per `LoginRateWindow` |
+| Confirm link | encrypted, `24h`, 5 per email per `LoginRateWindow`; same reply for known and unknown emails |
+| Passkey | user check (PIN, finger, face) required, challenge `5m` and single use |
 | Password checks | 4 at the same time |
 | Refresh | `POST /api/refresh` body `{"refresh_token":"..."}`, header `X-Refresh-Token`, or cookie |

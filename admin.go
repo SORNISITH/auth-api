@@ -81,7 +81,7 @@ func (m *Module) keepsName(ctx context.Context, id, username string) bool {
 	return err == nil && user.Username == username
 }
 
-// AdminSetPassword [Public]: sets a password and signs the user out everywhere.
+// AdminSetPassword [Public]: sets a password, removes the passkeys and signs the user out everywhere.
 func (m *Module) AdminSetPassword(ctx context.Context, id, password string) error {
 	if !validPassword(password) {
 		return ErrInvalidUser
@@ -94,6 +94,9 @@ func (m *Module) AdminSetPassword(ctx context.Context, id, password string) erro
 	}
 	hash, err := hashPassword(password)
 	if err != nil {
+		return err
+	}
+	if err := m.forgetPasskeys(ctx, id); err != nil {
 		return err
 	}
 	if err := store.UpdatePassword(ctx, id, hash); err != nil {
@@ -109,6 +112,9 @@ func (m *Module) AdminDeleteUser(ctx context.Context, id string) error {
 	})
 	if !ok {
 		return ErrNotSupported
+	}
+	if err := m.forgetPasskeys(ctx, id); err != nil {
+		return err
 	}
 	return store.DeleteUser(ctx, id)
 }

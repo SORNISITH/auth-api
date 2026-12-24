@@ -188,8 +188,10 @@ func (s *Store) AutoMigrate(ctx context.Context) error {
 		session_id VARCHAR(64) NOT NULL UNIQUE,
 		expires_at BIGINT NOT NULL
 	)`, s.refreshTokensTable())
-	_, err := s.DB.ExecContext(ctx, refreshQuery)
-	return err
+	if _, err := s.DB.ExecContext(ctx, refreshQuery); err != nil {
+		return err
+	}
+	return s.createPasskeyTables(ctx, hashType)
 }
 
 // Close [Public]: closes the database connection opened by Init.
@@ -686,25 +688,33 @@ func (s *Store) deleteSessions(ctx context.Context, tx *sql.Tx, userID string) e
 	return nil
 }
 
-// UpdateUser [Public]: changes the email and username of a user.
+// UpdateUser [Public]: changes the email and username of a user, a new email ends open reset links.
 func (s *Store) UpdateUser(ctx context.Context, id, email, username string) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
 	}
-	query := fmt.Sprintf("UPDATE %s SET email = %s, username = %s WHERE id = %s", s.Table, s.bind(1), s.bind(2), s.bind(3))
-	res, err := s.DB.ExecContext(ctx, query, email, username, id)
+	old, err := s.FindUserByID(ctx, id)
 	if err != nil {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if old.Email != email {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.resetsTable(), s.bind(1)), id); err != nil {
+			return err
+		}
+	}
+	query := fmt.Sprintf("UPDATE %s SET email = %s, username = %s WHERE id = %s", s.Table, s.bind(1), s.bind(2), s.bind(3))
+	if _, err := tx.ExecContext(ctx, query, email, username, id); err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: %v", authapi.ErrEmailExists, err)
 		}
 		return err
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		if _, err := s.FindUserByID(ctx, id); err != nil {
-			return err
-		}
-	}
-	return nil
+	return tx.Commit()
 }
 
 // DeleteUser [Public]: deletes a user with their identities, resets and sessions.

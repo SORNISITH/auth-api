@@ -22,6 +22,7 @@ import (
 
 	"github.com/SORNISITH/auth-ui/config"
 	"github.com/gin-gonic/gin"
+	"github.com/go-webauthn/webauthn/webauthn"
 )
 
 var (
@@ -80,6 +81,11 @@ type Config struct {
 	LoginRateWindow   time.Duration         // 15m
 	ResetTokenTTL     time.Duration         // 1h
 	ResetNotifier     PasswordResetNotifier // notify.FromEnv() | notify.NewSMTP(...)
+	ConfirmNotifier   EmailConfirmNotifier  // notify.ConfirmFromEnv() -> sign-up needs a link from the email (default off)
+	EnableAccount     bool                  // true -> page to change name, email, password and to delete the account
+	EnablePasskeys    bool                  // true -> sign in with fingerprint, face or security key; needs EnableAccount and PublicBaseURL
+	// OnDelete: func(ctx, user) error { return deleteUserData(ctx, user.ID) } -> before a user deletes the account
+	OnDelete func(ctx context.Context, user User) error
 	// Deprecated: use ResetNotifier.
 	SendPasswordReset func(ctx context.Context, to, resetURL string) error
 	Providers         []Provider   // authapi.ProvidersFromEnv() | NewGoogleProvider(...)
@@ -93,6 +99,7 @@ type Module struct {
 	limiter    *keyLimiter
 	sameOrigin gin.HandlerFunc
 	sending    sync.WaitGroup
+	passkeys   *webauthn.WebAuthn // nil without EnablePasskeys
 }
 
 // New [Public]: creates the module.
@@ -210,7 +217,27 @@ func (m *Module) Init() error {
 			return errors.New("auth-api: Database must implement ExternalIdentityStore when Providers are configured")
 		}
 	}
+	if c.EnableAccount {
+		if _, ok := c.Database.(AccountStore); !ok {
+			return errors.New("auth-api: EnableAccount requires an AccountStore")
+		}
+	}
+	if c.EnablePasskeys {
+		if err := m.initPasskeys(); err != nil {
+			return err
+		}
+	}
 	c.Routes = prefixRoutes(c.Prefix, defaultRoutes(uiRoutes(c.Routes, c.UI)))
+	// Empty paths tell the UI to leave out these pages.
+	if c.ConfirmNotifier == nil {
+		c.Routes.ConfirmPage, c.Routes.ConfirmBackend = "", ""
+	}
+	if !c.EnableAccount {
+		c.Routes.AccountPage, c.Routes.AccountBackend = "", ""
+	}
+	if !c.EnablePasskeys {
+		c.Routes.PasskeyBackend = ""
+	}
 	links := make([]ProviderLink, 0, len(c.Providers))
 	for _, provider := range c.Providers {
 		name := strings.ToLower(strings.TrimSpace(provider.Name()))
@@ -224,7 +251,7 @@ func (m *Module) Init() error {
 	if frontend == nil {
 		frontend = DefaultFrontend{}
 	}
-	if err := frontend.Mount(c.Router, FrontendConfig{Routes: c.Routes, Options: c.FrontendOptions, Providers: links}); err != nil {
+	if err := frontend.Mount(c.Router, FrontendConfig{Routes: c.Routes, Options: c.FrontendOptions, Providers: links, User: m.pageUser}); err != nil {
 		return fmt.Errorf("auth-api: mount frontend: %w", err)
 	}
 	c.Router.POST(c.Routes.LoginBackend, m.sameOrigin, m.login)
@@ -233,6 +260,16 @@ func (m *Module) Init() error {
 	c.Router.POST(c.Routes.ForgetBackend, m.sameOrigin, m.forgetPassword)
 	c.Router.POST(c.Routes.ResetBackend, m.sameOrigin, m.resetPassword)
 	c.Router.POST(c.Routes.LogoutBackend, m.sameOrigin, m.logout)
+	if c.ConfirmNotifier != nil {
+		c.Router.POST(c.Routes.ConfirmBackend, m.sameOrigin, m.confirmEmail)
+	}
+	if c.EnableAccount {
+		m.mountAccount()
+	}
+	if c.EnablePasskeys {
+		c.Router.POST(c.Routes.PasskeyBackend+"/start", m.sameOrigin, m.startPasskeyLogin)
+		c.Router.POST(c.Routes.PasskeyBackend+"/finish", m.sameOrigin, m.finishPasskeyLogin)
+	}
 	if c.SessionMode == SessionJWT && c.RefreshTokenTTL > 0 {
 		c.Router.POST(c.Routes.RefreshBackend, m.sameOrigin, m.refresh)
 	}
@@ -267,6 +304,15 @@ func (m *Module) register(c *gin.Context) {
 		message(c, http.StatusInternalServerError, "Could not create account.")
 		return
 	}
+	if m.ConfirmNotifier != nil {
+		m.sendConfirmation(c, confirmation{Email: email, Username: username, Hash: hash})
+		return
+	}
+	m.createAccount(c, email, username, hash)
+}
+
+// createAccount [Private]: saves a new user and signs in.
+func (m *Module) createAccount(c *gin.Context, email, username string, hash []byte) {
 	user, err := m.Database.CreateUser(c.Request.Context(), email, username, hash)
 	if err != nil {
 		if errors.Is(err, ErrEmailExists) {
@@ -403,9 +449,8 @@ func (m *Module) logout(c *gin.Context) {
 				}
 			}
 		}
-		http.SetCookie(c.Writer, &http.Cookie{Name: m.RefreshCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode})
 	}
-	http.SetCookie(c.Writer, &http.Cookie{Name: m.CookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode})
+	m.clearCookies(c)
 	redirect(c, m.Routes.LoginPage)
 }
 

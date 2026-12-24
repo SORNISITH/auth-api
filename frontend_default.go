@@ -35,6 +35,11 @@ func uiRoutes(routes Routes, ui Frontend) Routes {
 	routes.ForgetBackend = cmp.Or(routes.ForgetBackend, set.ForgetBackend)
 	routes.ResetBackend = cmp.Or(routes.ResetBackend, set.ResetBackend)
 	routes.LogoutBackend = cmp.Or(routes.LogoutBackend, set.LogoutBackend)
+	routes.ConfirmPage = cmp.Or(routes.ConfirmPage, set.ConfirmPage)
+	routes.ConfirmBackend = cmp.Or(routes.ConfirmBackend, set.ConfirmBackend)
+	routes.AccountPage = cmp.Or(routes.AccountPage, set.AccountPage)
+	routes.AccountBackend = cmp.Or(routes.AccountBackend, set.AccountBackend)
+	routes.PasskeyBackend = cmp.Or(routes.PasskeyBackend, set.PasskeyBackend)
 	return routes
 }
 
@@ -79,6 +84,11 @@ func defaultRoutes(routes Routes) Routes {
 	if routes.RefreshBackend == "" {
 		routes.RefreshBackend = "/api/refresh"
 	}
+	routes.ConfirmPage = cmp.Or(routes.ConfirmPage, "/confirm")
+	routes.ConfirmBackend = cmp.Or(routes.ConfirmBackend, "/api/confirm")
+	routes.AccountPage = cmp.Or(routes.AccountPage, "/account")
+	routes.AccountBackend = cmp.Or(routes.AccountBackend, "/api/account")
+	routes.PasskeyBackend = cmp.Or(routes.PasskeyBackend, "/api/passkey")
 	if routes.OAuthStart == "" {
 		routes.OAuthStart = "/api/oauth"
 	}
@@ -113,6 +123,11 @@ func prefixRoutes(prefix string, routes Routes) Routes {
 	routes.ResetBackend = addPrefix(routes.ResetBackend)
 	routes.LogoutBackend = addPrefix(routes.LogoutBackend)
 	routes.RefreshBackend = addPrefix(routes.RefreshBackend)
+	routes.ConfirmPage = addPrefix(routes.ConfirmPage)
+	routes.ConfirmBackend = addPrefix(routes.ConfirmBackend)
+	routes.AccountPage = addPrefix(routes.AccountPage)
+	routes.AccountBackend = addPrefix(routes.AccountBackend)
+	routes.PasskeyBackend = addPrefix(routes.PasskeyBackend)
 	routes.OAuthStart = addPrefix(routes.OAuthStart)
 	routes.OAuthCallback = addPrefix(routes.OAuthCallback)
 	return routes

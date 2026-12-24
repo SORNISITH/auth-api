@@ -182,13 +182,16 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 	m.startSession(c, user)
 }
 
-// clearPassword [Private]: removes the password and signs the user out everywhere.
+// clearPassword [Private]: removes the password and passkeys and signs the user out everywhere.
 func (m *Module) clearPassword(ctx context.Context, userID string) error {
 	store, ok := m.Database.(interface {
 		UpdatePassword(context.Context, string, []byte) error
 	})
 	if !ok {
 		return ErrNotSupported
+	}
+	if err := m.forgetPasskeys(ctx, userID); err != nil {
+		return err
 	}
 	if err := store.UpdatePassword(ctx, userID, []byte{}); err != nil {
 		return err

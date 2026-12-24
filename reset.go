@@ -217,6 +217,11 @@ func (m *Module) resetPassword(c *gin.Context) {
 			return
 		}
 	}
+	if err := m.forgetPasskeys(ctx, user.ID); err != nil {
+		m.Logger.Error("auth-api: delete passkeys after password reset failed", "error", err)
+		message(c, http.StatusInternalServerError, "The password is changed, but old passkeys still work. Sign in and remove them on your account page.")
+		return
+	}
 	if sessions, ok := m.Database.(SessionStore); ok {
 		if err := sessions.DeleteUserSessions(ctx, user.ID); err != nil {
 			m.Logger.Error("auth-api: revoke sessions after password reset failed", "error", err)

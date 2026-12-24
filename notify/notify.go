@@ -80,15 +80,34 @@ func (s *SMTP) Configured() bool {
 
 // SendPasswordReset [Public]: sends the reset link and code to the account email.
 func (s *SMTP) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetMessage) error {
+	return s.send(ctx, msg.Email, "Reset your password", ResetText(msg))
+}
+
+// SendEmailConfirm [Public]: sends the confirm link to the new email.
+func (s *SMTP) SendEmailConfirm(ctx context.Context, msg authapi.EmailConfirmMessage) error {
+	return s.send(ctx, msg.Email, "Confirm your email", ConfirmText(msg))
+}
+
+// ConfirmText [Public]: returns the text of a confirm message.
+func ConfirmText(msg authapi.EmailConfirmMessage) string {
+	text := "Open this link and type your password to finish your sign-up:\n"
+	if msg.Change {
+		text = "Open this link in the browser where you are signed in, to use this email for your account:\n"
+	}
+	return text + msg.Link + "\n\nThis expires " + msg.ExpiresAt.UTC().Format(time.RFC1123) + ".\nIf you did not request this, ignore this message.\n"
+}
+
+// send [Private]: sends one text email.
+func (s *SMTP) send(ctx context.Context, email, subject, text string) error {
 	if !s.Configured() {
 		return errors.New("notify: SMTP_HOST and SMTP_FROM are required")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	to := headerSafe(msg.Email)
+	to := headerSafe(email)
 	if to == "" {
-		return errors.New("notify: reset recipient email is empty")
+		return errors.New("notify: recipient email is empty")
 	}
 	host := headerSafe(s.Config.Host)
 	from := headerSafe(s.Config.From)
@@ -103,12 +122,12 @@ func (s *SMTP) SendPasswordReset(ctx context.Context, msg authapi.PasswordResetM
 	headers := []string{
 		"From: " + fromHeader,
 		"To: " + to,
-		"Subject: Reset your password",
+		"Subject: " + subject,
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=UTF-8",
 		"Date: " + time.Now().Format(time.RFC1123Z),
 	}
-	message := []byte(strings.Join(headers, "\r\n") + "\r\n\r\n" + ResetText(msg))
+	message := []byte(strings.Join(headers, "\r\n") + "\r\n\r\n" + text)
 	address := net.JoinHostPort(host, strconv.Itoa(s.Config.Port))
 	timeout := s.Config.Timeout
 	if timeout <= 0 {
