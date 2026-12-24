@@ -12,12 +12,10 @@ import (
 
 // sameOriginGuard blocks form posts from another origin.
 func (m *Module) sameOriginGuard() gin.HandlerFunc {
-	expectedScheme := "http"
-	expectedHost := ""
+	baseScheme, baseHost := "http", ""
 	if m.PublicBaseURL != "" {
 		if parsed, err := url.Parse(m.PublicBaseURL); err == nil {
-			expectedScheme = parsed.Scheme
-			expectedHost = parsed.Host
+			baseScheme, baseHost = parsed.Scheme, parsed.Host
 		}
 	}
 	return func(c *gin.Context) {
@@ -39,6 +37,7 @@ func (m *Module) sameOriginGuard() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		expectedScheme, expectedHost := baseScheme, baseHost
 		if expectedHost == "" {
 			expectedHost = c.Request.Host
 			if c.Request.TLS != nil {
@@ -57,6 +56,9 @@ func (m *Module) sameOriginGuard() gin.HandlerFunc {
 type keyLimiter struct {
 	mu   sync.Mutex
 	hits map[string][]time.Time
+
+	longest time.Duration // longest window seen; older entries are useless to every caller
+	swept   time.Time
 }
 
 func newKeyLimiter() *keyLimiter {
@@ -86,9 +88,11 @@ func (l *keyLimiter) allow(key string, limit int, window time.Duration) bool {
 		return false
 	}
 	l.hits[key] = append(recent, now)
-	if len(l.hits) > 10000 {
+	l.longest = max(l.longest, window)
+	if len(l.hits) > 10000 && now.Sub(l.swept) > time.Minute {
+		l.swept = now
 		for candidate, hits := range l.hits {
-			if len(hits) == 0 || hits[len(hits)-1].Before(cutoff) {
+			if len(hits) == 0 || hits[len(hits)-1].Before(now.Add(-l.longest)) {
 				delete(l.hits, candidate)
 			}
 		}

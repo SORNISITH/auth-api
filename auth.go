@@ -86,9 +86,9 @@ type Config struct {
 	AccessTokenTTL    time.Duration         // 15m (jwt + refresh)
 	RefreshTokenTTL   time.Duration         // 30d, < 0 off
 	PublicBaseURL     string                // "https://app.com" (reset + oauth links)
-	AdminEmails       []string              // []string{"root@app.com"} -> /login/admin
+	AdminEmails       []string              // []string{"root@app.com"} -> /login/admin; no sign-up, use AdminCreateUser
 	DevResetFallback  bool                  // local only: reset link in response
-	LoginRateLimit    int                   // 10 per window, < 0 off
+	LoginRateLimit    int                   // 10 per window per email, x10 per IP, < 0 off
 	LoginRateWindow   time.Duration         // 15m
 	ResetTokenTTL     time.Duration         // 1h
 	ResetNotifier     PasswordResetNotifier // notify.FromEnv() | notify.NewSMTP(...)
@@ -248,8 +248,13 @@ func (m *Module) register(c *gin.Context) {
 	email := normalizedEmail(c.PostForm("email"))
 	username := strings.TrimSpace(c.PostForm("username"))
 	password := c.PostForm("password")
-	if !validEmail(email) || len(username) < 3 || len(username) > 30 || len(password) < 8 || len(password) > maxPasswordLength {
-		message(c, http.StatusBadRequest, "Enter a valid email, username, and a password between 8 and 1024 bytes.")
+	if !validEmail(email) || !validName(username) || !validPassword(password) {
+		message(c, http.StatusBadRequest, "Enter a valid email, a username of 3 to 30 letters, numbers or dashes starting with a letter, and a password between 8 and 1024 bytes.")
+		return
+	}
+	// Email ownership is not verified here, so sign-up must never claim an admin email.
+	if m.isAdmin(email) {
+		message(c, http.StatusConflict, "An account with that email may already exist.")
 		return
 	}
 	hash, err := hashPassword(password)
@@ -275,11 +280,15 @@ func (m *Module) register(c *gin.Context) {
 	redirect(c, m.Routes.WelcomePage)
 }
 
-func (m *Module) login(c *gin.Context) {
+func (m *Module) login(c *gin.Context) { m.signIn(c, false) }
+
+func (m *Module) adminLogin(c *gin.Context) { m.signIn(c, true) }
+
+func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 	email := normalizedEmail(c.PostForm("email"))
 	password := c.PostForm("password")
 	key := "login|" + c.ClientIP() + "|" + email
-	if !m.limiter.allow(key, m.LoginRateLimit, m.LoginRateWindow) {
+	if !m.limiter.allow("login-ip|"+c.ClientIP(), m.LoginRateLimit*10, m.LoginRateWindow) || !m.limiter.allow(key, m.LoginRateLimit, m.LoginRateWindow) {
 		message(c, http.StatusTooManyRequests, "Too many sign-in attempts. Try again later.")
 		return
 	}
@@ -299,7 +308,7 @@ func (m *Module) login(c *gin.Context) {
 	if tooLong {
 		matches = false
 	}
-	if err != nil || !hasPasswordHash || !matches {
+	if err != nil || !hasPasswordHash || !matches || (adminOnly && !m.isAdmin(email)) {
 		message(c, http.StatusUnauthorized, "Email or password is incorrect.")
 		return
 	}
@@ -343,15 +352,6 @@ func (m *Module) login(c *gin.Context) {
 		return
 	}
 	redirect(c, m.Routes.WelcomePage)
-}
-
-func (m *Module) adminLogin(c *gin.Context) {
-	email := normalizedEmail(c.PostForm("email"))
-	if !m.isAdmin(email) {
-		message(c, http.StatusForbidden, "Admin sign-in is not configured for this account.")
-		return
-	}
-	m.login(c)
 }
 
 func (m *Module) isAdmin(email string) bool {

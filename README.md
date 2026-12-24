@@ -5,7 +5,7 @@
 ```go
 cfg, err := authapi.ConfigFromEnv() // SESSION_KEY SESSION_MODE SESSION_TTL PUBLIC_BASE_URL ADMIN_EMAILS GOOGLE_* TELEGRAM_* ...
 cfg.Router, cfg.Database, cfg.Prefix = router, store, "/auth"
-cfg.ResetNotifier = notify.FromEnv() // SMTP_* RESET_TELEGRAM_CHAT_ID TWILIO_*
+cfg.ResetNotifier = notify.FromEnv() // SMTP_*
 auth := authapi.New(cfg)
 err = auth.Init()
 ```
@@ -55,9 +55,9 @@ if err := auth.Init(); err != nil {
 | `CookieName` | `string` | `"auth_session"` |
 | `CookieSecure` | `bool` | `false` |
 | `PublicBaseURL` | `string` | Base URL for reset links and OAuth callbacks |
-| `AdminEmails` | `[]string` | Allowed admin login emails |
+| `AdminEmails` | `[]string` | Allowed admin login emails; cannot sign up, create with `AdminCreateUser` |
 | `DevResetFallback` | `bool` | Loopback-only dev reset response |
-| `LoginRateLimit` | `int` | `10` (`< 0` disables) |
+| `LoginRateLimit` | `int` | `10` per email, x10 per IP (`< 0` disables) |
 | `LoginRateWindow` | `time.Duration` | `15m` |
 | `ResetTokenTTL` | `time.Duration` | `1h` |
 | `ResetNotifier` | `authapi.PasswordResetNotifier` | `notify.NewSMTP`, `NewTelegram`, `NewTwilio`, `NewMulti` |
@@ -105,7 +105,7 @@ authapi.Config{
 | `ADMIN_EMAILS`, `AUTH_DEV_RESET` | `AdminEmails`, `DevResetFallback` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URL` | Google provider |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_REDIRECT_URL` | Telegram provider |
-| `SMTP_*`, `RESET_TELEGRAM_CHAT_ID`, `TWILIO_*`, `RESET_PHONE` | `notify.FromEnv()` |
+| `SMTP_*` | `notify.FromEnv()` |
 
 ## API
 
@@ -117,6 +117,12 @@ authapi.Config{
 - `(m *Module) InjectUser() gin.HandlerFunc`
 - `(m *Module) CurrentUser(c *gin.Context) (User, bool)`
 - `authapi.CurrentUser(c *gin.Context) (User, bool)`
+- `(m *Module) AdminListUsers(ctx) ([]User, error)`
+- `(m *Module) AdminCreateUser(ctx, email, username, password string) (User, error)`
+- `(m *Module) AdminUpdateUser(ctx, id, email, username string) (User, error)`
+- `(m *Module) AdminSetPassword(ctx, id, password string) error` (revokes sessions)
+- `(m *Module) AdminDeleteUser(ctx, id string) error`
+- `authapi.UserAdmin` interface (used by auth-perm UI)
 - `(m *Module) SessionSelfTest() error`
 - `authapi.NewSessionKey() ([]byte, error)`
 - `authapi.NewGoogleProvider(GoogleConfig) *GoogleProvider`

@@ -356,6 +356,15 @@ func (s *Store) CreatePasswordReset(ctx context.Context, userID, tokenHash strin
 
 // ConsumePasswordReset consumes a valid token and returns its account.
 func (s *Store) ConsumePasswordReset(ctx context.Context, tokenHash string) (authapi.User, error) {
+	return s.consumeReset(ctx, tokenHash, nil)
+}
+
+// ResetPassword: store.ResetPassword(ctx, tokenHash, passwordHash) // one transaction; token survives a failed save
+func (s *Store) ResetPassword(ctx context.Context, tokenHash string, passwordHash []byte) (authapi.User, error) {
+	return s.consumeReset(ctx, tokenHash, passwordHash)
+}
+
+func (s *Store) consumeReset(ctx context.Context, tokenHash string, passwordHash []byte) (authapi.User, error) {
 	if !s.ready() {
 		return authapi.User{}, errors.New("sqlstore: call Init before using Store")
 	}
@@ -386,10 +395,17 @@ func (s *Store) ConsumePasswordReset(ctx context.Context, tokenHash string) (aut
 		// Another request consumed the same token first.
 		return authapi.User{}, authapi.ErrInvalidResetToken
 	}
+	expired := time.Now().Unix() >= expiresAt
+	if !expired && passwordHash != nil {
+		updateQuery := fmt.Sprintf("UPDATE %s SET password_hash = %s WHERE id = %s", s.Table, s.bind(1), s.bind(2))
+		if _, err := tx.ExecContext(ctx, updateQuery, passwordHash, userID); err != nil {
+			return authapi.User{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return authapi.User{}, err
 	}
-	if time.Now().Unix() >= expiresAt {
+	if expired {
 		return authapi.User{}, authapi.ErrInvalidResetToken
 	}
 	userQuery := fmt.Sprintf("SELECT id, email, username, password_hash FROM %s WHERE id = %s", s.Table, s.bind(1))
@@ -632,6 +648,57 @@ func (s *Store) DeleteUserSessions(ctx context.Context, userID string) error {
 	return tx.Commit()
 }
 
+// UpdateUser: store.UpdateUser(ctx, id, "new@x.com", "newname")
+func (s *Store) UpdateUser(ctx context.Context, id, email, username string) error {
+	if !s.ready() {
+		return errors.New("sqlstore: call Init before using Store")
+	}
+	query := fmt.Sprintf("UPDATE %s SET email = %s, username = %s WHERE id = %s", s.Table, s.bind(1), s.bind(2), s.bind(3))
+	res, err := s.DB.ExecContext(ctx, query, email, username, id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: %v", authapi.ErrEmailExists, err)
+		}
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		if _, err := s.FindUserByID(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteUser: store.DeleteUser(ctx, id) // + identities, resets, sessions
+func (s *Store) DeleteUser(ctx context.Context, id string) error {
+	if !s.ready() {
+		return errors.New("sqlstore: call Init before using Store")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, q := range []string{
+		fmt.Sprintf("DELETE FROM %s WHERE session_id IN (SELECT id FROM %s WHERE user_id = %s)", s.refreshTokensTable(), s.sessionsTable(), s.bind(1)),
+		fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.sessionsTable(), s.bind(1)),
+		fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.resetsTable(), s.bind(1)),
+		fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.identitiesTable(), s.bind(1)),
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM %s WHERE id = %s", s.Table, s.bind(1)), id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return authapi.ErrUserNotFound
+	}
+	return tx.Commit()
+}
+
 func isUniqueViolation(err error) bool {
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "unique constraint") ||
@@ -649,7 +716,7 @@ func sqlitePragmas(dsn string) string {
 	if strings.Contains(dsn, "?") {
 		separator = "&"
 	}
-	return dsn + separator + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	return dsn + separator + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate"
 }
 
 func (s *Store) bind(n int) string {

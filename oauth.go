@@ -1,6 +1,7 @@
 package authapi
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -117,6 +118,15 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 	if email != "" {
 		existing, findErr := m.Database.FindUserByEmail(ctx, email)
 		if findErr == nil {
+			// Sign-up does not verify emails, so whoever set this password may not own the address.
+			if len(existing.PasswordHash) > 0 {
+				if clearErr := m.clearPassword(ctx, existing.ID); clearErr != nil {
+					log.Printf("auth-api: clear unverified password failed: %v", clearErr)
+					message(c, http.StatusConflict, "Could not link this sign-in method to the account.")
+					return
+				}
+				existing.PasswordHash = []byte{}
+			}
 			if linkErr := store.LinkProvider(ctx, existing.ID, external.Provider, external.Subject); linkErr != nil {
 				log.Printf("auth-api: link provider identity failed: %v", linkErr)
 				message(c, http.StatusConflict, "Could not link this sign-in method to the account.")
@@ -147,6 +157,19 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 		return
 	}
 	m.startSession(c, user)
+}
+
+func (m *Module) clearPassword(ctx context.Context, userID string) error {
+	store, ok := m.Database.(interface {
+		UpdatePassword(context.Context, string, []byte) error
+	})
+	if !ok {
+		return ErrNotSupported
+	}
+	if err := store.UpdatePassword(ctx, userID, []byte{}); err != nil {
+		return err
+	}
+	return m.revokeUserSessions(ctx, userID)
 }
 
 func (m *Module) providerCallbackURL(c *gin.Context, name string) string {

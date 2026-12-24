@@ -22,7 +22,8 @@ import (
 var ErrInvalidResetToken = errors.New("invalid or expired reset token")
 
 // PasswordResetStore is the optional Store extension used by the forgot and
-// reset password handlers.
+// reset password handlers. Add ResetPassword(ctx, tokenHash, passwordHash) (User, error)
+// to do both writes in one transaction, so a failed save keeps the token valid.
 type PasswordResetStore interface {
 	CreatePasswordReset(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
 	ConsumePasswordReset(ctx context.Context, tokenHash string) (User, error)
@@ -43,8 +44,8 @@ type PasswordResetMessage struct {
 }
 
 // PasswordResetNotifier delivers reset links and the equivalent reset code by
-// email, Telegram, SMS, or a custom channel. Implementations should return an
-// error so the forgot-password handler can report delivery failure.
+// email, Telegram, SMS, or a custom channel. It runs in the background for up to
+// one minute; returned errors are logged.
 type PasswordResetNotifier interface {
 	SendPasswordReset(ctx context.Context, msg PasswordResetMessage) error
 }
@@ -55,7 +56,7 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		message(c, http.StatusBadRequest, "Enter a valid email address.")
 		return
 	}
-	if !m.limiter.allow("forget|"+c.ClientIP()+"|"+email, 5, m.LoginRateWindow) {
+	if !m.limiter.allow("forget-ip|"+c.ClientIP(), 50, m.LoginRateWindow) || !m.limiter.allow("forget|"+c.ClientIP()+"|"+email, 5, m.LoginRateWindow) {
 		message(c, http.StatusTooManyRequests, "Too many reset requests. Try again later.")
 		return
 	}
@@ -64,7 +65,7 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		message(c, http.StatusInternalServerError, "Password reset is not configured.")
 		return
 	}
-	devFallback := m.DevResetFallback && isLoopbackAddr(c.Request.RemoteAddr)
+	devFallback := m.DevResetFallback && IsLocalRequest(c.Request)
 	if m.ResetNotifier == nil && m.SendPasswordReset == nil && !devFallback {
 		log.Printf("auth-api: password reset requested but no delivery method is configured")
 		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
@@ -76,58 +77,75 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		message(c, http.StatusInternalServerError, "Password reset is not configured.")
 		return
 	}
-	ctx := c.Request.Context()
-	user, err := m.Database.FindUserByEmail(ctx, email)
-	if err != nil {
-		if !errors.Is(err, ErrUserNotFound) {
-			log.Printf("auth-api: find user for password reset failed: %v", err)
-		}
-		// Do not reveal whether an account exists.
-		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
-		return
-	}
-	token, err := newResetToken()
-	if err != nil {
-		message(c, http.StatusInternalServerError, "Could not create reset link.")
-		return
-	}
-	tokenHash := hashResetToken(token)
-	expiresAt := time.Now().Add(m.ResetTokenTTL)
-	if err := store.CreatePasswordReset(ctx, user.ID, tokenHash, expiresAt); err != nil {
-		log.Printf("auth-api: save password reset failed: %v", err)
-		message(c, http.StatusInternalServerError, "Could not create reset link.")
-		return
-	}
-	resetURL := baseURL + m.Routes.ResetPage + "?token=" + token
-	msg := PasswordResetMessage{
-		UserID: user.ID, Email: user.Email, Username: user.Username,
-		Link: resetURL, Code: token, ExpiresAt: expiresAt,
-	}
-	if m.ResetNotifier != nil {
-		if err := m.ResetNotifier.SendPasswordReset(ctx, msg); err != nil {
-			log.Printf("auth-api: send password reset failed: %v", err)
-			message(c, http.StatusInternalServerError, "Could not send the reset code.")
-			return
-		}
-		message(c, http.StatusOK, "If that email exists, a reset link and code have been sent.")
-		return
-	}
-	if m.SendPasswordReset != nil {
-		if err := m.SendPasswordReset(ctx, user.Email, resetURL); err != nil {
-			log.Printf("auth-api: send password reset failed: %v", err)
-			message(c, http.StatusInternalServerError, "Could not send reset email.")
-			return
-		}
+	if m.ResetNotifier != nil || m.SendPasswordReset != nil {
+		// In the background, so response time and mail errors do not reveal accounts.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), time.Minute)
+		go func() {
+			defer cancel()
+			m.deliverReset(ctx, store, email, baseURL)
+		}()
 		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
 		return
 	}
 	// Local development only: the response contains the token, so this path is
 	// restricted to loopback requests and an explicit DevResetFallback opt-in.
+	msg, err := m.createReset(c.Request.Context(), store, email, baseURL)
+	if errors.Is(err, ErrUserNotFound) {
+		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
+		return
+	}
+	if err != nil {
+		log.Printf("auth-api: create password reset failed: %v", err)
+		message(c, http.StatusInternalServerError, "Could not create reset link.")
+		return
+	}
 	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(
-		`<p role="status">Reset link ready for `+html.EscapeString(user.Email)+`.</p>`+
-			`<p><a href="`+html.EscapeString(resetURL)+`">Continue to reset password</a></p>`+
-			`<p>Reset code: <code>`+html.EscapeString(token)+`</code></p>`,
+		`<p role="status">Reset link ready for `+html.EscapeString(msg.Email)+`.</p>`+
+			`<p><a href="`+html.EscapeString(msg.Link)+`">Continue to reset password</a></p>`+
+			`<p>Reset code: <code>`+html.EscapeString(msg.Code)+`</code></p>`,
 	))
+}
+
+func (m *Module) createReset(ctx context.Context, store PasswordResetStore, email, baseURL string) (PasswordResetMessage, error) {
+	user, err := m.Database.FindUserByEmail(ctx, email)
+	if err != nil {
+		return PasswordResetMessage{}, err
+	}
+	token, err := newResetToken()
+	if err != nil {
+		return PasswordResetMessage{}, err
+	}
+	expiresAt := time.Now().Add(m.ResetTokenTTL)
+	if err := store.CreatePasswordReset(ctx, user.ID, hashResetToken(token), expiresAt); err != nil {
+		return PasswordResetMessage{}, err
+	}
+	return PasswordResetMessage{
+		UserID: user.ID, Email: user.Email, Username: user.Username,
+		Link: baseURL + m.Routes.ResetPage + "?token=" + token, Code: token, ExpiresAt: expiresAt,
+	}, nil
+}
+
+func (m *Module) deliverReset(ctx context.Context, store PasswordResetStore, email, baseURL string) {
+	// Outside Gin's recovery: a panic in a custom notifier would stop the app.
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("auth-api: send password reset panicked: %v", p)
+		}
+	}()
+	msg, err := m.createReset(ctx, store, email, baseURL)
+	if errors.Is(err, ErrUserNotFound) {
+		return
+	}
+	if err == nil {
+		if m.ResetNotifier != nil {
+			err = m.ResetNotifier.SendPasswordReset(ctx, msg)
+		} else {
+			err = m.SendPasswordReset(ctx, msg.Email, msg.Link)
+		}
+	}
+	if err != nil {
+		log.Printf("auth-api: send password reset failed: %v", err)
+	}
 }
 
 func (m *Module) resetPassword(c *gin.Context) {
@@ -159,25 +177,35 @@ func (m *Module) resetPassword(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	user, err := store.ConsumePasswordReset(ctx, hashResetToken(token))
-	if err != nil {
-		if errors.Is(err, ErrInvalidResetToken) {
-			message(c, http.StatusBadRequest, "Reset link is invalid or expired.")
-			return
-		}
-		log.Printf("auth-api: consume password reset failed: %v", err)
-		message(c, http.StatusInternalServerError, "Could not reset password.")
-		return
-	}
 	hash, err := hashPassword(password)
 	if err != nil {
 		message(c, http.StatusInternalServerError, "Could not reset password.")
 		return
 	}
-	if err := store.UpdatePassword(ctx, user.ID, hash); err != nil {
-		log.Printf("auth-api: update password failed: %v", err)
+	var user User
+	atomic, isAtomic := store.(interface {
+		ResetPassword(ctx context.Context, tokenHash string, passwordHash []byte) (User, error)
+	})
+	if isAtomic {
+		user, err = atomic.ResetPassword(ctx, hashResetToken(token), hash)
+	} else {
+		user, err = store.ConsumePasswordReset(ctx, hashResetToken(token))
+	}
+	if err != nil {
+		if errors.Is(err, ErrInvalidResetToken) {
+			message(c, http.StatusBadRequest, "Reset link is invalid or expired.")
+			return
+		}
+		log.Printf("auth-api: reset password failed: %v", err)
 		message(c, http.StatusInternalServerError, "Could not reset password.")
 		return
+	}
+	if !isAtomic {
+		if err := store.UpdatePassword(ctx, user.ID, hash); err != nil {
+			log.Printf("auth-api: update password failed: %v", err)
+			message(c, http.StatusInternalServerError, "Could not reset password.")
+			return
+		}
 	}
 	if sessions, ok := m.Database.(SessionStore); ok {
 		if err := sessions.DeleteUserSessions(ctx, user.ID); err != nil {
@@ -227,10 +255,16 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func isLoopbackAddr(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
+// IsLocalRequest: authapi.IsLocalRequest(c.Request) // false when a proxy forwarded it
+func IsLocalRequest(r *http.Request) bool {
+	for _, name := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Connecting-IP"} {
+		if r.Header.Get(name) != "" {
+			return false
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		host = remoteAddr
+		host = r.RemoteAddr
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()

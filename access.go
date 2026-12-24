@@ -21,6 +21,9 @@ var _ Authenticator = (*Module)(nil)
 
 // CurrentUser resolves a valid session to its user account.
 func (m *Module) CurrentUser(c *gin.Context) (User, bool) {
+	if user, ok := c.Get(m); ok {
+		return user.(User), true
+	}
 	claims, ok := m.sessionClaims(c)
 	if !ok || m.Database == nil {
 		return User{}, false
@@ -39,6 +42,7 @@ func (m *Module) CurrentUser(c *gin.Context) (User, bool) {
 	if err != nil || user.ID != claims.Subject || sessionVersion(user.PasswordHash) != claims.Version {
 		return User{}, false
 	}
+	c.Set(m, user)
 	return user, true
 }
 

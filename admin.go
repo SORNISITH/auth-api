@@ -1,0 +1,131 @@
+package authapi
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"strings"
+)
+
+var ErrInvalidUser = errors.New("auth-api: valid email, username 3-30 letters, numbers or dash, password 8-1024 bytes required")
+var ErrNotSupported = errors.New("auth-api: store does not support this operation")
+
+// UserAdmin: auth-perm detects it on Config.Auth -> user management routes + UI.
+type UserAdmin interface {
+	AdminListUsers(ctx context.Context) ([]User, error)
+	AdminCreateUser(ctx context.Context, email, username, password string) (User, error)
+	AdminUpdateUser(ctx context.Context, id, email, username string) (User, error)
+	AdminSetPassword(ctx context.Context, id, password string) error
+	AdminDeleteUser(ctx context.Context, id string) error
+}
+
+var _ UserAdmin = (*Module)(nil)
+
+func (m *Module) AdminListUsers(ctx context.Context) ([]User, error) {
+	store, ok := m.Database.(interface {
+		ListUsers(context.Context) ([]User, error)
+	})
+	if !ok {
+		return nil, ErrNotSupported
+	}
+	users, err := store.ListUsers(ctx)
+	for i := range users {
+		users[i].PasswordHash = nil
+	}
+	return users, err
+}
+
+// AdminCreateUser: auth.AdminCreateUser(ctx, "ann@x.com", "ann", "s3cret-pass")
+func (m *Module) AdminCreateUser(ctx context.Context, email, username, password string) (User, error) {
+	email, username = normalizedEmail(email), strings.TrimSpace(username)
+	if !validEmail(email) || !validName(username) || !validPassword(password) {
+		return User{}, ErrInvalidUser
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return User{}, err
+	}
+	user, err := m.Database.CreateUser(ctx, email, username, hash)
+	user.PasswordHash = nil
+	return user, err
+}
+
+// AdminUpdateUser: auth.AdminUpdateUser(ctx, id, "new@x.com", "ann")
+func (m *Module) AdminUpdateUser(ctx context.Context, id, email, username string) (User, error) {
+	email, username = normalizedEmail(email), strings.TrimSpace(username)
+	if !validEmail(email) || !validName(username) && !m.keepsName(ctx, id, username) {
+		return User{}, ErrInvalidUser
+	}
+	store, ok := m.Database.(interface {
+		UpdateUser(context.Context, string, string, string) error
+	})
+	if !ok {
+		return User{}, ErrNotSupported
+	}
+	if err := store.UpdateUser(ctx, id, email, username); err != nil {
+		return User{}, err
+	}
+	return User{ID: id, Email: email, Username: username}, nil
+}
+
+// keepsName: Google names and older accounts may not match validName.
+func (m *Module) keepsName(ctx context.Context, id, username string) bool {
+	store, ok := m.Database.(interface {
+		FindUserByID(context.Context, string) (User, error)
+	})
+	if !ok {
+		return false
+	}
+	user, err := store.FindUserByID(ctx, id)
+	return err == nil && user.Username == username
+}
+
+// AdminSetPassword: auth.AdminSetPassword(ctx, id, "new-pass-123") // logs user out everywhere
+func (m *Module) AdminSetPassword(ctx context.Context, id, password string) error {
+	if !validPassword(password) {
+		return ErrInvalidUser
+	}
+	store, ok := m.Database.(interface {
+		UpdatePassword(context.Context, string, []byte) error
+	})
+	if !ok {
+		return ErrNotSupported
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return err
+	}
+	if err := store.UpdatePassword(ctx, id, hash); err != nil {
+		return err
+	}
+	return m.revokeUserSessions(ctx, id)
+}
+
+// AdminDeleteUser: auth.AdminDeleteUser(ctx, id)
+func (m *Module) AdminDeleteUser(ctx context.Context, id string) error {
+	store, ok := m.Database.(interface {
+		DeleteUser(context.Context, string) error
+	})
+	if !ok {
+		return ErrNotSupported
+	}
+	return store.DeleteUser(ctx, id)
+}
+
+func (m *Module) revokeUserSessions(ctx context.Context, id string) error {
+	if store, ok := m.Database.(interface {
+		DeleteUserSessions(context.Context, string) error
+	}); ok {
+		return store.DeleteUserSessions(ctx, id)
+	}
+	return nil
+}
+
+// Same rule as the auth-ui form.
+var usernamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{2,29}$`)
+
+func validName(username string) bool { return usernamePattern.MatchString(username) }
+
+func validPassword(password string) bool {
+	return len(password) >= 8 && len(password) <= maxPasswordLength
+}

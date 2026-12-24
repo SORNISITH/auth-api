@@ -233,18 +233,18 @@ func TestAuthMiddlewareInjection(t *testing.T) {
 }
 
 type recordingNotifier struct {
-	msg PasswordResetMessage
+	sent chan PasswordResetMessage
 }
 
 func (n *recordingNotifier) SendPasswordReset(_ context.Context, msg PasswordResetMessage) error {
-	n.msg = msg
+	n.sent <- msg
 	return nil
 }
 
 func TestForgotPasswordNotifierAndCodeReset(t *testing.T) {
 	store := newMemoryStore()
 	module, router := newTestModule(t, store)
-	notifier := &recordingNotifier{}
+	notifier := &recordingNotifier{sent: make(chan PasswordResetMessage, 1)}
 	module.ResetNotifier = notifier
 
 	register := httptest.NewRequest(http.MethodPost, "/auth/api/register", strings.NewReader(url.Values{
@@ -261,18 +261,19 @@ func TestForgotPasswordNotifierAndCodeReset(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("forgot status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
-	if notifier.msg.Code == "" || notifier.msg.Email != "code@example.com" {
-		t.Fatalf("notifier message = %+v", notifier.msg)
+	msg := <-notifier.sent
+	if msg.Code == "" || msg.Email != "code@example.com" {
+		t.Fatalf("notifier message = %+v", msg)
 	}
-	if !strings.Contains(notifier.msg.Link, "token="+notifier.msg.Code) {
-		t.Fatalf("link %q does not contain code %q", notifier.msg.Link, notifier.msg.Code)
+	if !strings.Contains(msg.Link, "token="+msg.Code) {
+		t.Fatalf("link %q does not contain code %q", msg.Link, msg.Code)
 	}
-	if !notifier.msg.ExpiresAt.After(time.Now()) {
-		t.Fatalf("expiry = %v", notifier.msg.ExpiresAt)
+	if !msg.ExpiresAt.After(time.Now()) {
+		t.Fatalf("expiry = %v", msg.ExpiresAt)
 	}
 
 	reset := httptest.NewRequest(http.MethodPost, "/auth/api/reset", strings.NewReader(url.Values{
-		"code": {notifier.msg.Code}, "password": {"newpassword123"}, "confirm": {"newpassword123"},
+		"code": {msg.Code}, "password": {"newpassword123"}, "confirm": {"newpassword123"},
 	}.Encode()))
 	reset.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	recorder = httptest.NewRecorder()
