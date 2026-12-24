@@ -73,14 +73,7 @@ func (m *Module) setSession(c *gin.Context, user User) (string, string, time.Tim
 		accessTTL = m.AccessTokenTTL
 	}
 	accessExpiresAt := now.Add(accessTTL)
-	claims := sessionClaims{
-		Subject:   user.ID,
-		Email:     user.Email,
-		Version:   sessionVersion(user.PasswordHash),
-		IssuedAt:  now.Unix(),
-		ExpiresAt: accessExpiresAt.Unix(),
-	}
-	refreshToken := ""
+	sessionID, refreshToken := "", ""
 	if m.SessionMode == SessionJWT {
 		store, ok := m.Database.(SessionStore)
 		if !ok {
@@ -90,7 +83,7 @@ func (m *Module) setSession(c *gin.Context, user User) (string, string, time.Tim
 		if err != nil {
 			return "", "", time.Time{}, err
 		}
-		claims.ID = id
+		sessionID = id
 		sessionExpiresAt := accessExpiresAt
 		if m.RefreshTokenTTL > 0 {
 			refreshToken, err = randomURLToken(32)
@@ -109,15 +102,10 @@ func (m *Module) setSession(c *gin.Context, user User) (string, string, time.Tim
 			return "", "", time.Time{}, err
 		}
 	}
-	token, err := signSession(claims, m.SessionKey)
+	token, err := m.setAccessToken(c, user, sessionID, now, accessTTL)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name: m.CookieName, Value: token, Path: "/", Expires: accessExpiresAt,
-		MaxAge: int(accessTTL.Seconds()), HttpOnly: true,
-		Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode,
-	})
 	if refreshToken != "" {
 		refreshExpiresAt := now.Add(m.RefreshTokenTTL)
 		http.SetCookie(c.Writer, &http.Cookie{
@@ -195,7 +183,8 @@ func (m *Module) refresh(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token"})
 		return
 	}
-	accessToken, accessExpiresAt, err := m.setAccessToken(c, user, session.ID)
+	now := time.Now()
+	accessToken, err := m.setAccessToken(c, user, session.ID, now, m.AccessTokenTTL)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not refresh session"})
 		return
@@ -207,28 +196,27 @@ func (m *Module) refresh(c *gin.Context) {
 	})
 	c.JSON(http.StatusOK, gin.H{
 		"access_token": accessToken, "refresh_token": newRefreshToken,
-		"token_type": "Bearer", "expires_at": accessExpiresAt.UTC(),
+		"token_type": "Bearer", "expires_at": now.Add(m.AccessTokenTTL).UTC(),
 		"expires_in": int(m.AccessTokenTTL.Seconds()), "refresh_expires_at": session.ExpiresAt.UTC(),
 	})
 }
 
-// setAccessToken [Private]: sets a new access token cookie for a saved session.
-func (m *Module) setAccessToken(c *gin.Context, user User, sessionID string) (string, time.Time, error) {
-	now := time.Now()
-	expiresAt := now.Add(m.AccessTokenTTL)
+// setAccessToken [Private]: signs a session token and sets its cookie.
+func (m *Module) setAccessToken(c *gin.Context, user User, sessionID string, now time.Time, ttl time.Duration) (string, error) {
+	expiresAt := now.Add(ttl)
 	token, err := signSession(sessionClaims{
 		Subject: user.ID, Email: user.Email, Version: sessionVersion(user.PasswordHash),
 		ID: sessionID, IssuedAt: now.Unix(), ExpiresAt: expiresAt.Unix(),
 	}, m.SessionKey)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", err
 	}
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: m.CookieName, Value: token, Path: "/", Expires: expiresAt,
-		MaxAge: int(m.AccessTokenTTL.Seconds()), HttpOnly: true,
+		MaxAge: int(ttl.Seconds()), HttpOnly: true,
 		Secure: m.CookieSecure, SameSite: http.SameSiteLaxMode,
 	})
-	return token, expiresAt, nil
+	return token, nil
 }
 
 // renewSession [Private]: signs a browser in with its refresh cookie when the access token is gone.
@@ -259,7 +247,7 @@ func (m *Module) renewSession(c *gin.Context) (User, bool) {
 	if err != nil || user.ID != session.UserID {
 		return User{}, false
 	}
-	if _, _, err := m.setAccessToken(c, user, session.ID); err != nil {
+	if _, err := m.setAccessToken(c, user, session.ID, time.Now(), m.AccessTokenTTL); err != nil {
 		m.Logger.Error("auth-api: renew session failed", "error", err)
 		return User{}, false
 	}

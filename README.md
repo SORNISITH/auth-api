@@ -128,6 +128,8 @@ func (u *MyUI) Mount(router gin.IRouter, cfg authapi.FrontendConfig) error {
 }
 ```
 
+- `FindUserByID` in your own store (required for refresh tokens) must return the full user with `PasswordHash`.
+
 ### Other routers
 
 - Gin is recommended: no adapter, one router.
