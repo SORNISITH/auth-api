@@ -76,7 +76,7 @@ type Config struct {
 	PublicBaseURL     string                // "https://app.com" (reset + oauth links)
 	AdminEmails       []string              // []string{"root@example.com"} -> /login/admin; no sign-up, use AdminCreateUser
 	DevResetFallback  bool                  // local only: reset link in response
-	LoginRateLimit    int                   // 10 per window per email, x10 per IP, < 0 off
+	LoginRateLimit    int                   // 10 per window per email and IP, x10 per IP, x10 per email, < 0 off
 	LoginRateWindow   time.Duration         // 15m
 	ResetTokenTTL     time.Duration         // 1h
 	ResetNotifier     PasswordResetNotifier // notify.FromEnv() | notify.NewSMTP(...)
@@ -296,7 +296,9 @@ func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 	email := normalizedEmail(c.PostForm("email"))
 	password := c.PostForm("password")
 	key := "login|" + c.ClientIP() + "|" + email
-	if !m.limiter.allow("login-ip|"+c.ClientIP(), m.LoginRateLimit*10, m.LoginRateWindow) || !m.limiter.allow(key, m.LoginRateLimit, m.LoginRateWindow) {
+	emailKey := "login-email|" + email
+	if !m.limiter.allow("login-ip|"+c.ClientIP(), m.LoginRateLimit*10, m.LoginRateWindow) || !m.limiter.allow(key, m.LoginRateLimit, m.LoginRateWindow) ||
+		!m.limiter.allow(emailKey, m.LoginRateLimit*10, m.LoginRateWindow) {
 		message(c, http.StatusTooManyRequests, "Too many sign-in attempts. Try again later.")
 		return
 	}
@@ -339,6 +341,7 @@ func (m *Module) signIn(c *gin.Context, adminOnly bool) {
 		}
 	}
 	m.limiter.reset(key)
+	m.limiter.reset(emailKey)
 	token, refreshToken, expiresAt, err := m.setSession(c, user)
 	if err != nil {
 		m.logDatabaseError("create session", err)

@@ -36,7 +36,21 @@ func (m *Module) providerStart(c *gin.Context) {
 		return
 	}
 	if interactive, ok := provider.(InteractiveProvider); ok {
-		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(interactive.StartHTML(m.providerCallbackURL(c, name))))
+		callback := m.providerCallbackURL(c, name)
+		if _, ok := provider.(*TelegramProvider); ok {
+			state, err := randomURLToken(24)
+			if err != nil {
+				message(c, http.StatusInternalServerError, "Could not start sign-in.")
+				return
+			}
+			m.setOAuthState(c, name, state)
+			separator := "?"
+			if strings.Contains(callback, "?") {
+				separator = "&"
+			}
+			callback += separator + "state=" + state
+		}
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(interactive.StartHTML(callback)))
 		return
 	}
 	message(c, http.StatusBadRequest, "This provider cannot start sign-in.")
@@ -79,6 +93,13 @@ func (m *Module) providerCallback(c *gin.Context) {
 		}
 		external, err = p.Exchange(c.Request.Context(), code, m.providerCallbackURL(c, name))
 	case CallbackProvider:
+		if _, ok := provider.(*TelegramProvider); ok {
+			if err = m.verifyOAuthState(c, name, c.Request.Form.Get("state")); err != nil {
+				message(c, http.StatusBadRequest, "Sign-in session expired. Please try again.")
+				return
+			}
+			c.Request.Form.Del("state") // not signed by Telegram
+		}
 		external, err = p.VerifyCallback(c.Request.Form)
 	default:
 		message(c, http.StatusBadRequest, "This provider cannot handle sign-in callbacks.")

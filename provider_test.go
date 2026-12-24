@@ -195,7 +195,8 @@ func TestTelegramCallbackCreatesAndLogsInUser(t *testing.T) {
 	router := gin.New()
 	module := New(Config{
 		Router: router, Database: store, Prefix: "/auth",
-		SessionKey: []byte("0123456789abcdef0123456789abcdef"),
+		PublicBaseURL: "http://app.test",
+		SessionKey:    []byte("0123456789abcdef0123456789abcdef"),
 		Providers: []Provider{NewTelegramProvider(TelegramConfig{
 			BotToken: "123:secret", BotUsername: "test_bot", Now: func() time.Time { return now },
 		})},
@@ -207,7 +208,19 @@ func TestTelegramCallbackCreatesAndLogsInUser(t *testing.T) {
 	values := telegramSignedValues("123:secret", now)
 	callback := "/auth/api/oauth/telegram/callback?" + values.Encode()
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest(http.MethodGet, callback, nil)
+		start := httptest.NewRecorder()
+		router.ServeHTTP(start, httptest.NewRequest(http.MethodGet, "/auth/api/oauth/telegram", nil))
+		_, rest, _ := strings.Cut(start.Body.String(), "callback?state=")
+		state, _, _ := strings.Cut(rest, `"`)
+		other := httptest.NewRecorder()
+		router.ServeHTTP(other, httptest.NewRequest(http.MethodGet, callback+"&state="+state, nil))
+		if other.Code != http.StatusBadRequest {
+			t.Fatalf("link works in another browser: %d", other.Code)
+		}
+		req := httptest.NewRequest(http.MethodGet, callback+"&state="+state, nil)
+		for _, cookie := range start.Result().Cookies() {
+			req.AddCookie(cookie)
+		}
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusSeeOther {
@@ -216,7 +229,7 @@ func TestTelegramCallbackCreatesAndLogsInUser(t *testing.T) {
 		if got := rec.Header().Get("Location"); got != "/auth/welcome" {
 			t.Fatalf("callback %d redirect = %q", i, got)
 		}
-		if !strings.Contains(rec.Header().Get("Set-Cookie"), "auth_session=") {
+		if !strings.Contains(strings.Join(rec.Header().Values("Set-Cookie"), ";"), "auth_session=") {
 			t.Fatalf("callback %d did not set session cookie", i)
 		}
 	}

@@ -5,6 +5,9 @@ Adds sign-up, login, logout, password reset and Google or Telegram login to a Gi
 ## Configuration
 
 ```go
+router := gin.New()
+err := router.SetTrustedProxies(nil) // behind a proxy: []string{"127.0.0.1"}
+
 cfg, err := authapi.ConfigFromEnv() // SESSION_KEY SESSION_MODE SESSION_TTL PUBLIC_BASE_URL ADMIN_EMAILS GOOGLE_* TELEGRAM_* ...
 cfg.Router, cfg.Database, cfg.Prefix = router, store, "/auth"
 cfg.ResetNotifier = notify.FromEnv() // SMTP_*
@@ -91,7 +94,7 @@ if err := auth.Init(); err != nil {
 | `PublicBaseURL` | `string` | Base URL for reset links and OAuth callbacks |
 | `AdminEmails` | `[]string` | Allowed admin login emails; cannot sign up, create with `AdminCreateUser` |
 | `DevResetFallback` | `bool` | Loopback-only dev reset response |
-| `LoginRateLimit` | `int` | `10` per email, x10 per IP (`< 0` disables) |
+| `LoginRateLimit` | `int` | `10` per email and IP, x10 per IP, x10 per email (`< 0` disables) |
 | `LoginRateWindow` | `time.Duration` | `15m` |
 | `ResetTokenTTL` | `time.Duration` | `1h` |
 | `ResetNotifier` | `authapi.PasswordResetNotifier` | `notify.NewSMTP`, `NewTelegram`, `NewTwilio`, `NewMulti` |
@@ -133,6 +136,7 @@ func (u *MyUI) Mount(router gin.IRouter, cfg authapi.FrontendConfig) error {
 
 ```go
 g := gin.New() // auth-api mounts its pages here
+_ = g.SetTrustedProxies(nil)
 auth := authapi.New(authapi.Config{Router: g, Prefix: "/auth", Database: store, SessionKey: key})
 err := auth.Init()
 
@@ -215,6 +219,8 @@ Under `Prefix` (default `""`):
 | --- | --- |
 | Password hash | Argon2id (bcrypt upgraded on login), max 1024 bytes |
 | JWT access / refresh | `15m` / `30d`, refresh token single use |
+| Visitor IP | Gin trusts `X-Forwarded-For` from everyone until you call `router.SetTrustedProxies(...)` |
+| Telegram login | must start at `/api/oauth/telegram` in the same browser |
 | Fixed limits per IP | sign-up 20 per hour; reset request 50, reset 20, per `LoginRateWindow` |
 | Password checks | 4 at the same time |
 | Refresh | `POST /api/refresh` body `{"refresh_token":"..."}`, header `X-Refresh-Token`, or cookie |

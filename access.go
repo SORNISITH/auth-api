@@ -1,6 +1,7 @@
 package authapi
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -38,7 +39,16 @@ func (m *Module) CurrentUser(c *gin.Context) (User, bool) {
 			return User{}, false
 		}
 	}
-	user, err := m.Database.FindUserByEmail(c.Request.Context(), claims.Email)
+	var user User
+	var err error
+	// Finds by ID, so a changed email keeps the session.
+	if store, ok := m.Database.(interface {
+		FindUserByID(context.Context, string) (User, error)
+	}); ok {
+		user, err = store.FindUserByID(c.Request.Context(), claims.Subject)
+	} else {
+		user, err = m.Database.FindUserByEmail(c.Request.Context(), claims.Email)
+	}
 	if err != nil || user.ID != claims.Subject || sessionVersion(user.PasswordHash) != claims.Version {
 		return User{}, false
 	}

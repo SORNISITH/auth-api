@@ -2,6 +2,7 @@ package authapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -135,6 +136,16 @@ func TestLoginLimitPerIP(t *testing.T) {
 	for i := 0; i < 11; i++ {
 		w := post(r, "/auth/api/login", url.Values{"email": {string(rune('a'+i)) + "@example.com"}, "password": {"password1"}})
 		if want := map[bool]int{true: http.StatusTooManyRequests, false: http.StatusUnauthorized}[i == 10]; w.Code != want {
+			t.Fatalf("login %d = %d, want %d", i, w.Code, want)
+		}
+	}
+}
+
+func TestLoginLimitPerEmail(t *testing.T) {
+	_, r := newTestModule(t, newMemoryStore())
+	for i := 0; i < 101; i++ {
+		w := post(r, "/auth/api/login", url.Values{"email": {"a@example.com"}, "password": {"wrong-pass"}}, "X-Forwarded-For", fmt.Sprintf("10.0.0.%d", i))
+		if want := map[bool]int{true: http.StatusTooManyRequests, false: http.StatusUnauthorized}[i == 100]; w.Code != want {
 			t.Fatalf("login %d = %d, want %d", i, w.Code, want)
 		}
 	}
