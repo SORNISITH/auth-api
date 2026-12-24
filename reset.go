@@ -185,7 +185,8 @@ func (m *Module) resetPassword(c *gin.Context) {
 		message(c, http.StatusInternalServerError, "Password reset is not configured.")
 		return
 	}
-	ctx := c.Request.Context()
+	// Finishes when the visitor closes the page, so old sessions are always deleted.
+	ctx := context.WithoutCancel(c.Request.Context())
 	hash, err := hashPassword(password)
 	if err != nil {
 		message(c, http.StatusInternalServerError, "Could not reset password.")

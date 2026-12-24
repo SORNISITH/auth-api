@@ -107,3 +107,35 @@ func TestLongEmailIsNotKept(t *testing.T) {
 	}
 	runtime.KeepAlive(module)
 }
+
+func TestNewPasswordEndsSessions(t *testing.T) {
+	router, module := httpModule(t, 0)
+	store := module.Database.(*Store)
+	ctx := context.Background()
+	for name, change := range map[string]func(userID string) error{
+		"UpdatePassword": func(id string) error { return store.UpdatePassword(ctx, id, []byte("new")) },
+		"ResetPassword": func(id string) error {
+			if err := store.CreatePasswordReset(ctx, id, "token", time.Now().Add(time.Hour)); err != nil {
+				return err
+			}
+			_, err := store.ResetPassword(ctx, "token", []byte("new"))
+			return err
+		},
+	} {
+		email := strings.ToLower(name) + "@example.com"
+		cookies := request(router, "POST", "/api/register", "email="+email+"&username=ann&password=password1").Result().Cookies()
+		if w := request(router, "GET", "/account", "", cookies...); w.Code != http.StatusOK {
+			t.Fatalf("%s: signed in = %d", name, w.Code)
+		}
+		user, err := store.FindUserByEmail(ctx, email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := change(user.ID); err != nil {
+			t.Fatal(name, err)
+		}
+		if w := request(router, "GET", "/account", "", cookies[1]); w.Code == http.StatusOK {
+			t.Errorf("%s: the old refresh cookie still signs in", name)
+		}
+	}
+}

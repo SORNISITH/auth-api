@@ -418,6 +418,9 @@ func (s *Store) consumeReset(ctx context.Context, tokenHash string, passwordHash
 		if _, err := tx.ExecContext(ctx, updateQuery, passwordHash, userID); err != nil {
 			return authapi.User{}, err
 		}
+		if err := s.deleteSessions(ctx, tx, userID); err != nil {
+			return authapi.User{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return authapi.User{}, err
@@ -436,14 +439,24 @@ func (s *Store) consumeReset(ctx context.Context, tokenHash string, passwordHash
 	return user, nil
 }
 
-// UpdatePassword [Public]: replaces a user's password hash.
+// UpdatePassword [Public]: replaces a user's password hash and revokes their sessions.
 func (s *Store) UpdatePassword(ctx context.Context, userID string, passwordHash []byte) error {
 	if !s.ready() {
 		return errors.New("sqlstore: call Init before using Store")
 	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	query := fmt.Sprintf("UPDATE %s SET password_hash = %s WHERE id = %s", s.Table, s.bind(1), s.bind(2))
-	_, err := s.DB.ExecContext(ctx, query, passwordHash, userID)
-	return err
+	if _, err := tx.ExecContext(ctx, query, passwordHash, userID); err != nil {
+		return err
+	}
+	if err := s.deleteSessions(ctx, tx, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CreateSession [Public]: stores a revocable session and removes expired sessions.
@@ -654,15 +667,23 @@ func (s *Store) DeleteUserSessions(ctx context.Context, userID string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	deleteRefresh := fmt.Sprintf("DELETE FROM %s WHERE session_id IN (SELECT id FROM %s WHERE user_id = %s)", s.refreshTokensTable(), s.sessionsTable(), s.bind(1))
-	if _, err := tx.ExecContext(ctx, deleteRefresh, userID); err != nil {
-		return err
-	}
-	deleteSession := fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.sessionsTable(), s.bind(1))
-	if _, err := tx.ExecContext(ctx, deleteSession, userID); err != nil {
+	if err := s.deleteSessions(ctx, tx, userID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// deleteSessions [Private]: deletes the sessions and refresh tokens of a user.
+func (s *Store) deleteSessions(ctx context.Context, tx *sql.Tx, userID string) error {
+	for _, query := range []string{
+		fmt.Sprintf("DELETE FROM %s WHERE session_id IN (SELECT id FROM %s WHERE user_id = %s)", s.refreshTokensTable(), s.sessionsTable(), s.bind(1)),
+		fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.sessionsTable(), s.bind(1)),
+	} {
+		if _, err := tx.ExecContext(ctx, query, userID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UpdateUser [Public]: changes the email and username of a user.
@@ -696,9 +717,10 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := s.deleteSessions(ctx, tx, id); err != nil {
+		return err
+	}
 	for _, q := range []string{
-		fmt.Sprintf("DELETE FROM %s WHERE session_id IN (SELECT id FROM %s WHERE user_id = %s)", s.refreshTokensTable(), s.sessionsTable(), s.bind(1)),
-		fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.sessionsTable(), s.bind(1)),
 		fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.resetsTable(), s.bind(1)),
 		fmt.Sprintf("DELETE FROM %s WHERE user_id = %s", s.identitiesTable(), s.bind(1)),
 	} {
