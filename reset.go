@@ -58,7 +58,7 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		return
 	}
 	devFallback := m.DevResetFallback && IsLocalRequest(c.Request)
-	if m.ResetNotifier == nil && m.SendPasswordReset == nil && !devFallback {
+	if m.ResetNotifier == nil && !devFallback {
 		m.Logger.Warn("auth-api: password reset requested but no delivery method is configured")
 		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
 		return
@@ -69,7 +69,7 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		message(c, http.StatusInternalServerError, "Password reset is not configured.")
 		return
 	}
-	if m.ResetNotifier != nil || m.SendPasswordReset != nil {
+	if m.ResetNotifier != nil {
 		// Sends in the background with the same reply for every email.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), time.Minute)
 		m.sending.Go(func() {
@@ -145,11 +145,7 @@ func (m *Module) deliverReset(ctx context.Context, store PasswordResetStore, ema
 		return
 	}
 	if err == nil {
-		if m.ResetNotifier != nil {
-			err = m.ResetNotifier.SendPasswordReset(ctx, msg)
-		} else {
-			err = m.SendPasswordReset(ctx, msg.Email, msg.Link)
-		}
+		err = m.ResetNotifier.SendPasswordReset(ctx, msg)
 	}
 	if err != nil {
 		m.Logger.Error("auth-api: send password reset failed", "error", err)

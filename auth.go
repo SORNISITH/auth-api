@@ -58,13 +58,11 @@ type Frontend interface {
 
 // Config [Public]: settings and dependencies.
 type Config struct {
-	Router   gin.IRouter // required
-	Database Store       // required: sqlstore.New(...)
-	UI       Frontend    // authui.New(authui.Config{Style: authui.Style{Theme: "dark"}}) (default auth-ui)
-	Prefix   string      // "/auth"
-	Routes   Routes      // Routes{LoginPage: "/signin"}
-	// Deprecated: use UI.
-	FrontendOptions   any
+	Router            gin.IRouter           // required
+	Database          Store                 // required: sqlstore.New(...)
+	UI                Frontend              // authui.New(authui.Config{Style: authui.Style{Theme: "dark"}}) (default auth-ui)
+	Prefix            string                // "/auth"
+	Routes            Routes                // Routes{LoginPage: "/signin"}
 	SessionKey        []byte                // required, >= 32 bytes
 	OldSessionKeys    [][]byte              // [][]byte{oldKey}: still accepted, never used to sign
 	CookieName        string                // "auth_session"
@@ -87,11 +85,9 @@ type Config struct {
 	// OnDelete: func(ctx, user) error { return deleteUserData(ctx, user.ID) } -> before a user or an admin deletes the account
 	OnDelete func(ctx context.Context, user User) error
 	// OnLogin: func(c, user) { audit.LogUser(c, user, "login", "", nil) } -> after every sign-in and sign-up
-	OnLogin func(c *gin.Context, user User)
-	// Deprecated: use ResetNotifier.
-	SendPasswordReset func(ctx context.Context, to, resetURL string) error
-	Providers         []Provider   // authapi.ProvidersFromEnv() | NewGoogleProvider(...)
-	Logger            *slog.Logger // slog.Default()
+	OnLogin   func(c *gin.Context, user User)
+	Providers []Provider   // authapi.ProvidersFromEnv() | NewGoogleProvider(...)
+	Logger    *slog.Logger // slog.Default()
 }
 
 // Module [Public]: auth module.
@@ -253,7 +249,7 @@ func (m *Module) Init() error {
 	if frontend == nil {
 		frontend = DefaultFrontend{}
 	}
-	if err := frontend.Mount(c.Router, FrontendConfig{Routes: c.Routes, Options: c.FrontendOptions, Providers: links, User: m.pageUser}); err != nil {
+	if err := frontend.Mount(c.Router, FrontendConfig{Routes: c.Routes, Providers: links, User: m.pageUser}); err != nil {
 		return fmt.Errorf("auth-api: mount frontend: %w", err)
 	}
 	c.Router.POST(c.Routes.LoginBackend, m.sameOrigin, m.login)

@@ -329,29 +329,6 @@ func decodeSession(token string, key []byte) (sessionClaims, bool) {
 	return claims, true
 }
 
-// SessionUser [Public]: reads the user from a cookie session without the database.
-func SessionUser(c *gin.Context, cookieName string, key []byte) (id, email string, ok bool) {
-	if len(key) < 32 {
-		return "", "", false
-	}
-	token := ""
-	if header := strings.TrimSpace(c.GetHeader("Authorization")); strings.HasPrefix(header, "Bearer ") {
-		token = strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
-	}
-	if token == "" {
-		cookie, err := c.Request.Cookie(cookieName)
-		if err != nil {
-			return "", "", false
-		}
-		token = cookie.Value
-	}
-	claims, ok := decodeSession(token, key)
-	if !ok || claims.ID != "" {
-		return "", "", false
-	}
-	return claims.Subject, claims.Email, true
-}
-
 // sessionVersion [Private]: returns a short hash of the password hash.
 func sessionVersion(passwordHash []byte) string {
 	sum := sha256.Sum256(passwordHash)

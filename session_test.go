@@ -69,30 +69,6 @@ func TestSessionSelfTest(t *testing.T) {
 	}
 }
 
-func TestSessionUserRejectsWeakAndRevocableTokens(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "/", nil)
-	context, _ := gin.CreateTestContext(httptest.NewRecorder())
-	context.Request = request
-	weakToken, err := signSession(sessionClaims{Subject: "user", ExpiresAt: time.Now().Add(time.Minute).Unix()}, []byte("weak"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+weakToken)
-	if _, _, ok := SessionUser(context, "session", []byte("weak")); ok {
-		t.Fatal("accepted a token signed with a weak key")
-	}
-
-	key := []byte("01234567890123456789012345678901")
-	revocableToken, err := signSession(sessionClaims{Subject: "user", ID: "session-id", ExpiresAt: time.Now().Add(time.Minute).Unix()}, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+revocableToken)
-	if _, _, ok := SessionUser(context, "session", key); ok {
-		t.Fatal("accepted a revocable token without checking its session record")
-	}
-}
-
 func newSessionTestModule(t *testing.T, store Store) (*Module, *gin.Engine) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)

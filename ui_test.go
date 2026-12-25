@@ -22,11 +22,9 @@ func TestUIModule(t *testing.T) {
 		login, post string
 		color       string
 	}{
-		"ui module":        {Config{UI: ui()}, "/auth/signin", "/auth/api/signin", "#00aa77"},
-		"api routes win":   {Config{UI: ui(), Routes: Routes{LoginPage: "/enter"}}, "/auth/enter", "/auth/api/signin", "#00aa77"},
-		"default ui":       {Config{}, "/auth/login", "/auth/api/login", ""},
-		"old options":      {Config{FrontendOptions: authui.Style{Primary: "#123456"}}, "/auth/login", "/auth/api/login", "#123456"},
-		"ui style is kept": {Config{UI: ui(), FrontendOptions: authui.Style{Primary: "#123456"}}, "/auth/signin", "/auth/api/signin", "#00aa77"},
+		"ui module":      {Config{UI: ui()}, "/auth/signin", "/auth/api/signin", "#00aa77"},
+		"api routes win": {Config{UI: ui(), Routes: Routes{LoginPage: "/enter"}}, "/auth/enter", "/auth/api/signin", "#00aa77"},
+		"default ui":     {Config{}, "/auth/login", "/auth/api/login", ""},
 	} {
 		router := gin.New()
 		c.config.Router, c.config.Database, c.config.Prefix = router, &testStore{}, "/auth"

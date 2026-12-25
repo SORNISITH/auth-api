@@ -37,7 +37,7 @@ func (m *Module) providerStart(c *gin.Context) {
 	}
 	if interactive, ok := provider.(InteractiveProvider); ok {
 		callback := m.providerCallbackURL(c, name)
-		if _, ok := provider.(*TelegramProvider); ok {
+		if usesState(provider) {
 			state, err := randomURLToken(24)
 			if err != nil {
 				message(c, http.StatusInternalServerError, "Could not start sign-in.")
@@ -93,12 +93,12 @@ func (m *Module) providerCallback(c *gin.Context) {
 		}
 		external, err = p.Exchange(c.Request.Context(), code, m.providerCallbackURL(c, name))
 	case CallbackProvider:
-		if _, ok := provider.(*TelegramProvider); ok {
+		if usesState(provider) {
 			if err = m.verifyOAuthState(c, name, c.Request.Form.Get("state")); err != nil {
 				message(c, http.StatusBadRequest, "Sign-in session expired. Please try again.")
 				return
 			}
-			c.Request.Form.Del("state") // not signed by Telegram
+			c.Request.Form.Del("state") // not signed by the provider
 		}
 		external, err = p.VerifyCallback(c.Request.Form)
 	default:
@@ -116,6 +116,12 @@ func (m *Module) providerCallback(c *gin.Context) {
 	}
 	external.Provider = name
 	m.completeExternalAuth(c, external)
+}
+
+// usesState [Private]: tells if the sign-in must end in the browser where it started.
+func usesState(provider Provider) bool {
+	p, ok := provider.(interface{ UsesState() bool })
+	return ok && p.UsesState()
 }
 
 // completeExternalAuth [Private]: finds, links or creates the account and signs in.

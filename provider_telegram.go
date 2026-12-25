@@ -41,6 +41,9 @@ func (p *TelegramProvider) Name() string { return "telegram" }
 // Label [Public]: returns the button text.
 func (p *TelegramProvider) Label() string { return "Continue with Telegram" }
 
+// UsesState [Public]: the sign-in ends in the browser where it started.
+func (p *TelegramProvider) UsesState() bool { return true }
+
 // RedirectURL [Public]: returns the configured callback URL.
 func (p *TelegramProvider) RedirectURL() string {
 	return p.Config.RedirectURL

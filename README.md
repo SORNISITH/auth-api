@@ -114,7 +114,6 @@ if err := auth.Init(); err != nil {
 | `Prefix` | `string` | Optional route prefix (e.g. `"/auth"`) |
 | `Routes` | `authapi.Routes` | Custom page and API paths |
 | `UI` | `authapi.Frontend` | `authui.New(authui.Config{...})` or your own (default `auth-ui`) |
-| `FrontendOptions` | `any` | Deprecated: use `UI` |
 | `SessionKey` | `[]byte` | Required, >= 32 bytes |
 | `OldSessionKeys` | `[][]byte` | Old keys that still work after a key change, >= 32 bytes each |
 | `SessionMode` | `authapi.SessionMode` | `SessionCookie` or `SessionJWT` |
@@ -135,7 +134,7 @@ if err := auth.Init(); err != nil {
 | `EnablePasskeys` | `bool` | `false`; needs `EnableAccount` and `PublicBaseURL` with a domain |
 | `OnDelete` | `func(ctx, User) error` | runs before a user or an admin deletes the account; an error stops it |
 | `OnLogin` | `func(*gin.Context, User)` | runs after every sign-in and sign-up |
-| `Providers` | `[]authapi.Provider` | `authapi.NewGoogleProvider`, `NewTelegramProvider` |
+| `Providers` | `[]authapi.Provider` | `authapi.NewGoogleProvider`, `NewTelegramProvider`, `phoneapi.New(...)` |
 | `Logger` | `*slog.Logger` | `slog.Default()` |
 
 ### `sqlstore.Config`
