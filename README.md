@@ -215,6 +215,7 @@ user, ok := authapi.UserFromContext(r.Context()) // in myHandler
 - `(m *Module) AdminCreateUser(ctx, email, username, password string) (User, error)`
 - `(m *Module) AdminUpdateUser(ctx, id, email, username string) (User, error)`
 - `(m *Module) AdminSetPassword(ctx, id, password string) error` (revokes sessions)
+- `(m *Module) AdminPasswordLink(ctx, email string, lifetime time.Duration) (string, error)`: works once, the new user chooses a password there
 - `(m *Module) AdminDeleteUser(ctx, id string) error`
 - `authapi.UserAdmin` interface (used by auth-perm UI)
 - `(m *Module) SessionSelfTest() error`

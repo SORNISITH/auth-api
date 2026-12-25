@@ -80,7 +80,7 @@ func (m *Module) forgetPassword(c *gin.Context) {
 		return
 	}
 	// Shows the reset link in the reply: local requests with DevResetFallback only.
-	msg, err := m.createReset(c.Request.Context(), store, email, baseURL)
+	msg, err := m.createReset(c.Request.Context(), store, email, baseURL, m.ResetTokenTTL)
 	if errors.Is(err, ErrUserNotFound) {
 		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
 		return
@@ -113,7 +113,7 @@ func (m *Module) Close(ctx context.Context) error {
 }
 
 // createReset [Private]: saves a reset token and builds its message.
-func (m *Module) createReset(ctx context.Context, store PasswordResetStore, email, baseURL string) (PasswordResetMessage, error) {
+func (m *Module) createReset(ctx context.Context, store PasswordResetStore, email, baseURL string, lifetime time.Duration) (PasswordResetMessage, error) {
 	user, err := m.Database.FindUserByEmail(ctx, email)
 	if err != nil {
 		return PasswordResetMessage{}, err
@@ -122,7 +122,7 @@ func (m *Module) createReset(ctx context.Context, store PasswordResetStore, emai
 	if err != nil {
 		return PasswordResetMessage{}, err
 	}
-	expiresAt := time.Now().Add(m.ResetTokenTTL)
+	expiresAt := time.Now().Add(lifetime)
 	if err := store.CreatePasswordReset(ctx, user.ID, hashResetToken(token), expiresAt); err != nil {
 		return PasswordResetMessage{}, err
 	}
@@ -140,7 +140,7 @@ func (m *Module) deliverReset(ctx context.Context, store PasswordResetStore, ema
 			m.Logger.Error("auth-api: send password reset panicked", "error", p)
 		}
 	}()
-	msg, err := m.createReset(ctx, store, email, baseURL)
+	msg, err := m.createReset(ctx, store, email, baseURL, m.ResetTokenTTL)
 	if errors.Is(err, ErrUserNotFound) {
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var ErrInvalidUser = errors.New("auth-api: valid email, username 3-30 letters, numbers or dash, password 8-1024 bytes required")
@@ -103,6 +104,20 @@ func (m *Module) AdminSetPassword(ctx context.Context, id, password string) erro
 		return err
 	}
 	return m.revokeUserSessions(ctx, id)
+}
+
+// AdminPasswordLink [Public]: makes a link that works once, there the user chooses a password; older links of the user stop working.
+func (m *Module) AdminPasswordLink(ctx context.Context, email string, lifetime time.Duration) (string, error) {
+	store, ok := m.Database.(PasswordResetStore)
+	if !ok {
+		return "", ErrNotSupported
+	}
+	base := strings.TrimRight(strings.TrimSpace(m.PublicBaseURL), "/")
+	if base == "" {
+		return "", errors.New("auth-api: PublicBaseURL is required for password links")
+	}
+	msg, err := m.createReset(ctx, store, normalizedEmail(email), base, lifetime)
+	return msg.Link, err
 }
 
 // AdminDeleteUser [Public]: runs OnDelete, then deletes a user and their sessions.
