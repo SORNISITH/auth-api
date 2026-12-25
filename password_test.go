@@ -55,3 +55,11 @@ func TestGoogleRefusesUnverifiedEmail(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestContactEmail(t *testing.T) {
+	for email, want := range map[string]string{syntheticExternalEmail("phone", "+85512345678"): "", "ann@example.com": "ann@example.com"} {
+		if got := (User{Email: email}).ContactEmail(); got != want {
+			t.Errorf("%s: %q", email, got)
+		}
+	}
+}

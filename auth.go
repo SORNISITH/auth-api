@@ -39,6 +39,14 @@ type User struct {
 	PasswordHash []byte
 }
 
+// ContactEmail [Public]: returns the email to write to, "" for people who signed in without one, for example by phone.
+func (u User) ContactEmail() string {
+	if strings.HasSuffix(u.Email, externalEmailDomain) {
+		return ""
+	}
+	return u.Email
+}
+
 // Store [Interface]: saves and finds accounts.
 type Store interface {
 	CreateUser(ctx context.Context, email, username string, passwordHash []byte) (User, error)

@@ -208,6 +208,7 @@ user, ok := authapi.UserFromContext(r.Context()) // in myHandler
 - `(m *Module) InjectUser() gin.HandlerFunc`
 - `(m *Module) CurrentUser(c *gin.Context) (User, bool)`
 - `authapi.CurrentUser(c *gin.Context) (User, bool)`
+- `(u User) ContactEmail() string`: `""` for people without an email, for example phone login
 - `authapi.Wrap(next http.Handler, middleware ...gin.HandlerFunc) http.Handler`
 - `authapi.UserFromContext(ctx context.Context) (User, bool)`
 - `(m *Module) AdminListUsers(ctx) ([]User, error)`
