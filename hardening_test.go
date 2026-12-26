@@ -17,7 +17,7 @@ type emailProvider struct{}
 func (emailProvider) Name() string  { return "fake" }
 func (emailProvider) Label() string { return "Fake" }
 func (emailProvider) VerifyCallback(v url.Values) (ExternalUser, error) {
-	return ExternalUser{Subject: "1", Email: v.Get("email")}, nil
+	return ExternalUser{Subject: "1", Email: v.Get("email"), Name: "Sok Dara"}, nil
 }
 
 type identityStore struct {
@@ -87,8 +87,13 @@ func TestProviderLinkDropsUnverifiedPassword(t *testing.T) {
 	r.GET("/cb/:provider", m.providerCallback)
 	creds := url.Values{"email": {"victim@example.com"}, "username": {"someone"}, "password": {"password1"}}
 	post(r, "/auth/api/register", creds)
+	var name string
+	m.OnLogin = func(c *gin.Context, _ User) { external, _ := External(c); name = external.Name }
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cb/fake?email=victim@example.com", nil))
+	if name != "Sok Dara" {
+		t.Errorf("name of the provider = %q", name)
+	}
 	if w.Code != http.StatusSeeOther || store.linked == "" {
 		t.Fatalf("provider sign-in = %d linked=%q", w.Code, store.linked)
 	}

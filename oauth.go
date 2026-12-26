@@ -131,6 +131,7 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 		message(c, http.StatusInternalServerError, "External sign-in is not configured.")
 		return
 	}
+	c.Set(externalKey, external)
 	ctx := c.Request.Context()
 	user, err := store.FindUserByProvider(ctx, external.Provider, external.Subject)
 	if err == nil {

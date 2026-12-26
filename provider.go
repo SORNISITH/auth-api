@@ -6,6 +6,8 @@ import (
 	"net/url"
 
 	"github.com/SORNISITH/auth-ui/config"
+
+	"github.com/gin-gonic/gin"
 )
 
 // ErrIdentityNotFound [Public]: no user is linked to this provider account.
@@ -19,6 +21,15 @@ type ExternalUser struct {
 	Username  string
 	Name      string
 	AvatarURL string
+}
+
+// externalKey [Private]: place of the ExternalUser in the request.
+const externalKey = "auth-api.external"
+
+// External [Public]: returns what Google, Telegram or another provider said about the person, inside OnLogin.
+func External(c *gin.Context) (ExternalUser, bool) {
+	external, ok := c.Value(externalKey).(ExternalUser)
+	return external, ok
 }
 
 // Provider [Interface]: external login provider.
