@@ -57,53 +57,22 @@ OLD_SESSION_KEYS=old-key   # comma-separated
 - Remove the old key after `SESSION_TTL` and `ACCESS_TOKEN_TTL` have passed.
 - Old key was leaked: do not list it.
 
-With your own UI settings:
+Without environment variables, and with your own UI settings:
 
 ```go
-ui := authui.New(authui.Config{
-	Path:  authui.Path{LoginPage: "/signin"},
-	Style: authui.Style{Theme: "dark", Primary: "#0a7"},
-})
+key, err := authapi.NewSessionKey() // save it: a new key signs everybody out
+store := sqlstore.New(sqlstore.Config{Dialect: sqlstore.SQLite, DSN: "auth.db"})
 
 auth := authapi.New(authapi.Config{
-	Router:     router,
-	Database:   store,
-	SessionKey: key,
-	UI:         ui,
+	Router: router, Database: store, Prefix: "/auth", SessionKey: key,
+	SessionMode: authapi.SessionJWT, PublicBaseURL: "http://127.0.0.1:7273",
+	UI: authui.New(authui.Config{Path: authui.Path{LoginPage: "/signin"}, Style: authui.Style{Theme: "dark", Primary: "#0a7"}}),
 })
-err := auth.Init()
+err = auth.Init()
 ```
 
 - `auth-api` mounts the pages: no `Router` in `authui.Config`, no `ui.Init()`.
-- Page paths in `ui` are used by `auth-api` too, with `Prefix` added.
-- Same field in `Routes` and `ui`: `Routes` wins.
-- No `UI`: default `auth-ui` pages.
-
-Explicit:
-
-```go
-key, err := authapi.NewSessionKey()
-if err != nil {
-	log.Fatal(err)
-}
-
-store := sqlstore.New(sqlstore.Config{
-	Dialect: sqlstore.SQLite,
-	DSN:     "auth.db",
-})
-
-auth := authapi.New(authapi.Config{
-	Router:        router,
-	Database:      store,
-	Prefix:        "/auth",
-	SessionKey:    key,
-	SessionMode:   authapi.SessionJWT,
-	PublicBaseURL: "http://127.0.0.1:7273",
-})
-if err := auth.Init(); err != nil {
-	log.Fatal(err)
-}
-```
+- Page paths in `UI` are used by `auth-api` too, with `Prefix` added. Same field in `Routes`: `Routes` wins.
 
 ### `authapi.Config`
 
