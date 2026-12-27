@@ -171,6 +171,10 @@ func (m *Module) completeExternalAuth(c *gin.Context, external ExternalUser) {
 			return
 		}
 	}
+	if m.NoSignUp {
+		message(c, http.StatusForbidden, noSignUp)
+		return
+	}
 	if email == "" {
 		email = syntheticExternalEmail(external.Provider, external.Subject)
 	}

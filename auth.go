@@ -88,6 +88,7 @@ type Config struct {
 	ResetTokenTTL     time.Duration         // 1h
 	ResetNotifier     PasswordResetNotifier // notify.FromEnv() | notify.NewSMTP(...)
 	ConfirmNotifier   EmailConfirmNotifier  // notify.ConfirmFromEnv() -> sign-up needs a link from the email (default off)
+	NoSignUp          bool                  // true -> no sign-up, also not with Providers: only AdminCreateUser makes accounts
 	EnableAccount     bool                  // true -> page to change name, email, password and to delete the account
 	EnablePasskeys    bool                  // true -> sign in with fingerprint, face or security key; needs EnableAccount and PublicBaseURL
 	// OnDelete: func(ctx, user) error { return deleteUserData(ctx, user.ID) } -> before a user or an admin deletes the account
@@ -235,6 +236,9 @@ func (m *Module) Init() error {
 	}
 	c.Routes = prefixRoutes(c.Prefix, defaultRoutes(uiRoutes(c.Routes, c.UI)))
 	// Empty paths tell the UI to leave out these pages.
+	if c.NoSignUp {
+		c.Routes.RegisterPage, c.Routes.RegisterBackend = "", ""
+	}
 	if c.ConfirmNotifier == nil {
 		c.Routes.ConfirmPage, c.Routes.ConfirmBackend = "", ""
 	}
@@ -262,7 +266,9 @@ func (m *Module) Init() error {
 	}
 	c.Router.POST(c.Routes.LoginBackend, m.sameOrigin, m.login)
 	c.Router.POST(c.Routes.LoginAdminBackend, m.sameOrigin, m.adminLogin)
-	c.Router.POST(c.Routes.RegisterBackend, m.sameOrigin, m.register)
+	if !c.NoSignUp {
+		c.Router.POST(c.Routes.RegisterBackend, m.sameOrigin, m.register)
+	}
 	c.Router.POST(c.Routes.ForgetBackend, m.sameOrigin, m.forgetPassword)
 	c.Router.POST(c.Routes.ResetBackend, m.sameOrigin, m.resetPassword)
 	c.Router.POST(c.Routes.LogoutBackend, m.sameOrigin, m.logout)

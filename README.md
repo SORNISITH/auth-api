@@ -99,6 +99,7 @@ err = auth.Init()
 | `ResetTokenTTL` | `time.Duration` | `1h` |
 | `ResetNotifier` | `authapi.PasswordResetNotifier` | `notify.NewSMTP`, `NewTelegram`, `NewTwilio`, `NewMulti` |
 | `ConfirmNotifier` | `authapi.EmailConfirmNotifier` | off; `notify.ConfirmFromEnv()`, `notify.NewSMTP` |
+| `NoSignUp` | `bool` | `false`; `true`: no register page, no new accounts with `Providers`; only `AdminCreateUser` |
 | `EnableAccount` | `bool` | `false`; `true` mounts the account page |
 | `EnablePasskeys` | `bool` | `false`; needs `EnableAccount` and `PublicBaseURL` with a domain |
 | `OnDelete` | `func(ctx, User) error` | runs before a user or an admin deletes the account; an error stops it |
@@ -209,7 +210,7 @@ Under `Prefix` (default `""`):
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/login` | Login page |
-| `GET` | `/register` | Register page |
+| `GET` | `/register` | Register page (not with `NoSignUp`) |
 | `GET` | `/login/admin` | Admin login page |
 | `GET` | `/forget` | Forgot password page |
 | `GET` | `/reset` | Reset password page |
@@ -218,7 +219,7 @@ Under `Prefix` (default `""`):
 | `GET` | `/account` | Account page (`EnableAccount`) |
 | `POST` | `/api/login` | Email/password login |
 | `POST` | `/api/admin` | Admin login |
-| `POST` | `/api/register` | Create account |
+| `POST` | `/api/register` | Create account (not with `NoSignUp`) |
 | `POST` | `/api/forget` | Request password reset |
 | `POST` | `/api/reset` | Confirm password reset |
 | `POST` | `/api/logout` | Revoke session and clear cookie |

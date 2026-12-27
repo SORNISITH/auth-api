@@ -18,6 +18,7 @@ import (
 
 const (
 	confirmTTL   = 24 * time.Hour
+	noSignUp     = "You have no account here. Ask us for one."
 	confirmReply = "Check your email and open the link to finish. No email? You may already have an account: sign in or reset the password."
 )
 
@@ -156,6 +157,11 @@ func (m *Module) confirmEmail(c *gin.Context) {
 			return
 		}
 		m.saveEmail(c, user, data.Email)
+		return
+	}
+	// A link from before the sign-up was closed.
+	if m.NoSignUp {
+		message(c, http.StatusForbidden, noSignUp)
 		return
 	}
 	// Asks for the password, so an account made by someone else is never opened for them.

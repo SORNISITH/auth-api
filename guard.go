@@ -27,7 +27,8 @@ func (m *Module) sameOriginGuard() gin.HandlerFunc {
 		if source == "" {
 			source = c.GetHeader("Referer")
 		}
-		if source == "" {
+		// A page with "Referrer-Policy: no-referrer" sends "null"; the browser says itself that it is the same site.
+		if source == "" || source == "null" && c.GetHeader("Sec-Fetch-Site") == "same-origin" {
 			c.Next()
 			return
 		}
