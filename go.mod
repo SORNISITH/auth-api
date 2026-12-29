@@ -11,8 +11,6 @@ require (
 	modernc.org/sqlite v1.64.0
 )
 
-replace github.com/SORNISITH/auth-ui => ../auth-ui
-
 require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	github.com/a-h/templ v0.3.1100 // indirect

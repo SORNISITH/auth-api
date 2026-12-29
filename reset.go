@@ -76,13 +76,13 @@ func (m *Module) forgetPassword(c *gin.Context) {
 			defer cancel()
 			m.deliverReset(ctx, store, email, baseURL)
 		})
-		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
+		linkSent(c)
 		return
 	}
 	// Shows the reset link in the reply: local requests with DevResetFallback only.
 	msg, err := m.createReset(c.Request.Context(), store, email, baseURL, m.ResetTokenTTL)
 	if errors.Is(err, ErrUserNotFound) {
-		message(c, http.StatusOK, "If that email exists, a reset link has been sent.")
+		linkSent(c)
 		return
 	}
 	if err != nil {
@@ -95,6 +95,12 @@ func (m *Module) forgetPassword(c *gin.Context) {
 			`<p><a href="`+html.EscapeString(msg.Link)+`">Continue to reset password</a></p>`+
 			`<p>Reset code: <code>`+html.EscapeString(msg.Code)+`</code></p>`,
 	))
+}
+
+// linkSent [Private]: the same words for every email, so nobody learns who has an account.
+func linkSent(c *gin.Context) {
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(`<p role="status"><strong>Link sent!</strong> Waiting for you to open it.</p>`+
+		`<p>Open the link in your email to set a new password. Nothing there? Look in spam, or check that this is the email of your account.</p>`))
 }
 
 // Close [Public]: waits for reset messages that are still being sent.
