@@ -1,5 +1,7 @@
 # auth-api: Login and accounts for Go
 
+**[Example](https://sornisith.github.io/example/auth-api)**
+
 Adds sign-up with email check, login, logout, password reset, passkeys, an account page and Google or Telegram login to a Gin app. It stores users in SQLite, PostgreSQL or MySQL, keeps sessions safe, protects your routes, and comes with ready login pages from `auth-ui`.
 
 ## Configuration
