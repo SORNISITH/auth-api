@@ -3,7 +3,8 @@ module github.com/SORNISITH/auth-api
 go 1.27.5
 
 require (
-	github.com/SORNISITH/auth-ui v0.5.0
+	github.com/SORNISITH/auth-ui v0.5.1
+	github.com/SORNISITH/theme-ui v0.3.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-webauthn/webauthn v0.18.2
 	golang.org/x/crypto v0.61.0
