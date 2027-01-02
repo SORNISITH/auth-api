@@ -499,7 +499,11 @@ func normalizedEmail(email string) string { return strings.ToLower(strings.TrimS
 
 // message [Private]: writes a short HTML message.
 func message(c *gin.Context, status int, text string) {
-	c.Data(status, "text/html; charset=utf-8", []byte("<p role=\"alert\">"+html.EscapeString(text)+"</p>"))
+	role := "alert"
+	if status < http.StatusBadRequest {
+		role = "status"
+	}
+	c.Data(status, "text/html; charset=utf-8", []byte(`<p role="`+role+`">`+html.EscapeString(text)+"</p>"))
 }
 
 // redirect [Private]: sends the browser to another page.
